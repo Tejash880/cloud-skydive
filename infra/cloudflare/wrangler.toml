@@ -1,0 +1,7 @@
+name = "cloud-skydive-edge"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+UPSTREAM_ORIGIN = "https://cloud-skydive.vercel.app"
+# Set CF_ACCESS_AUD via `wrangler secret put CF_ACCESS_AUD` in production

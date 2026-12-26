@@ -1,0 +1,33 @@
+{
+  "description": "Firecracker microVM egress allowlist for Cloud Skydive AP-Southeast-1 sandboxes.",
+  "policy": "default_deny_private_and_link_local",
+  "deny_cidrs": [
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "127.0.0.0/8",
+    "100.64.0.0/10",
+    "fc00::/7",
+    "fe80::/10"
+  ],
+  "deny_browser_apis": [
+    "navigator.sendBeacon",
+    "RTCPeerConnection_non_proxied_udp"
+  ],
+  "allow_domains_default": [
+    "github.com",
+    "api.github.com",
+    "docs.google.com",
+    "drive.google.com",
+    "notion.so",
+    "linear.app",
+    "pypi.org",
+    "registry.npmjs.org"
+  ],
+  "notes": [
+    "Keep API keys out of guest environment variables — use E2B Secrets API proxy injection.",
+    "Disable chrome-devtools-mcp default telemetry at startup.",
+    "Update allow_domains_default explicitly per task; review any new domain in Tier 3."
+  ]
+}

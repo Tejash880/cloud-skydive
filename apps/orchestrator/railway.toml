@@ -1,0 +1,14 @@
+# Railway Hobby Singapore Metal configuration ($5/mo minimum includes $5 credit).
+# IMPORTANT: Keep API keys runtime-only and rotate periodically (per Oct 2026 build breach guidance).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "uvicorn cloud_skydive.main:app --host 0.0.0.0 --port ${PORT:-8000} --ws-ping-interval 30 --ws-ping-timeout 30"
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+numReplicas = 1
+region = "asia-southeast1-eqsg3a"

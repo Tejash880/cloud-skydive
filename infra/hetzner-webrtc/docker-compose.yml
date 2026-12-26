@@ -1,0 +1,22 @@
+# Optional 60 FPS WebRTC Escape Hatch (Hetzner Singapore CPX22 ~$22.99/mo)
+# Use when exceeding >100 active hrs/mo or needing heavy video/scrolling beyond noVNC.
+# NOTE: Shared CPX disables nested virtualization (no Firecracker kernel isolation).
+services:
+  neko-desktop:
+    image: m1k1o/neko:chromium
+    restart: unless-stopped
+    shm_size: "2gb"
+    environment:
+      NEKO_DESKTOP_SCREEN: "1280x800@60"
+      NEKO_MEMBER_MULTIUSER_USER_PASSWORD: "${NEKO_USER_PASSWORD:?Set NEKO_USER_PASSWORD}"
+      NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD: "${NEKO_ADMIN_PASSWORD:?Set NEKO_ADMIN_PASSWORD}"
+      NEKO_WEBRTC_EPR: "59100-59120"
+      NEKO_WEBRTC_ICELITE: "1"
+      NEKO_CAPTURE_VIDEO_CODEC: "h264"
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "59100-59120:59100-59120/udp"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - no-new-privileges:true

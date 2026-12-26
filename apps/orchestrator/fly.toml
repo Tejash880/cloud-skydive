@@ -1,0 +1,32 @@
+# Fly.io Singapore (sin) alternative orchestrator configuration.
+# DO NOT deploy to Mumbai (bom) while E2B Desktop is in Singapore (ap-southeast-1):
+# Mumbai<->Singapore adds ~68 ms per RPC and triples egress ($0.12/GB vs $0.04/GB).
+app = "cloud-skydive-orchestrator"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  CLOUD_SKYDIVE_REGION = "ap-southeast-1"
+  MAX_STEPS_PER_RUN = "25"
+  MAX_ESTIMATED_SPEND_USD_PER_RUN = "2.00"
+  CONTEXT_COMPACTION_TOKEN_CEILING = "180000"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
