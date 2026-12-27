@@ -57,10 +57,24 @@ node --test --experimental-test-coverage packages/shared/dist/index.test.js
 npm run typecheck
 npm run build
 
-# Python unit + white-box + integration + security + fuzz + perf
+# Python unit + white-box + integration + security + fuzz + perf + chaos + contract + stress
 cd apps/orchestrator
 python -m pytest -v
+
+# Security mutation testing (6 critical guards, isolated temp copy)
+python tests/run_mutation_tests.py
 
 # Live black-box E2E (boots both FastAPI :8000 and Next.js :3000)
 python tests/blackbox_live_e2e.py
 ```
+
+## Round 2 Deep Testing Results
+
+| Test Discipline | Scope | Result |
+| --- | --- | --- |
+| **Chaos & Fault-Injection** | Simulated Prompt Guard 2 timeout → Lakera fallback → local heuristic; OpenAI Decisions API timeout → **fail closed** to Reviewing Gate; mocked OpenAI/Gemini ephemeral token minting (`"store": false` verified) | **PASS** (included in **78/78** `pytest`) |
+| **Cross-Layer Contract Validation** | Verified exact JSON key parity with `packages/shared/src/protocol.ts` (`session/start`, `budget_update`, `hud_event`, unknown WS frame ignored safely) | **PASS** |
+| **Concurrency & Stress** | 16-worker `ThreadPoolExecutor` firing 100 mixed HTTP requests (`/health`, `/api/session/start`, `/api/session/pause`) | **PASS** (100% HTTP `200`, `p95 < 250 ms`) |
+| **Malformed Payload Negative Testing** | Missing/invalid types on `/api/session/pause`, `/api/auth/vault/fill`, `/api/gate/resolve` | **PASS** (all HTTP `422`, zero `500`s) |
+| **Security Mutation Testing** | 6 mutants in isolated temp copy (`vault_origin_bypass`, `gate_mcp_bypass`, `gate_nonce_bypass`, `tier0_unicode_bypass`, `circuit_breaker_bypass`, `batch_skip_msg_mutated`) | **6/6 KILLED (100%)** |
+| **Live Production API Black-Box** | Post-push checks on `https://cloud-skydive.vercel.app` (`/`, `/api/health`, `NaN` query sanitization → `$45.80/mo`, `/api/session/start` `no-store` + `gemini_live_1`, `/api/session/approve` non-physical `403`, `/nonexistent` `404`) | **PASS** |
