@@ -170,8 +170,10 @@ export function estimateMonthlyCost(
   monthlyHours = 40,
   pttShare = 0.8
 ): MonthlyEstimate {
-  const clampedHours = Math.max(1, Math.min(300, monthlyHours));
-  const clampedPtt = Math.max(0, Math.min(1, pttShare));
+  const safeHours = Number.isFinite(monthlyHours) ? monthlyHours : 40;
+  const safePtt = Number.isFinite(pttShare) ? pttShare : 0.8;
+  const clampedHours = Math.max(1, Math.min(300, safeHours));
+  const clampedPtt = Math.max(0, Math.min(1, safePtt));
   const spec = STACK_SPECS.find((s) => s.id === stackId) ?? STACK_SPECS[5]!;
 
   let postCreditUsd: number;

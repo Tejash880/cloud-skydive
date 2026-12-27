@@ -203,7 +203,7 @@ async def control_socket(ws: WebSocket) -> None:
 
             if msg_type == "approval_response":
                 gate_id = str(msg.get("gateId", ""))
-                nonce = str(msg.get("nonce") or active_nonces.pop(gate_id, ""))
+                nonce = str(msg.get("nonce") or active_nonces.get(gate_id, ""))
                 try:
                     resolved = reviewing_gate.resolve_physical(
                         gate_id=gate_id,
@@ -212,6 +212,8 @@ async def control_socket(ws: WebSocket) -> None:
                         source="physical_browser_click" if msg.get("physicalClick") else "mcp_tool",
                         nonce=nonce,
                     )
+                    if resolved.status != "REVIEWING":
+                        active_nonces.pop(gate_id, None)
                     await ws.send_json({"type": "reviewing_gate", "request": resolved.to_public_dict()})
                 except (PermissionError, KeyError) as exc:
                     await ws.send_json(
@@ -278,6 +280,22 @@ async def control_socket(ws: WebSocket) -> None:
                     retained_screenshots=1 if plan.layer == "layer3_vision" else 0,
                 )
                 await ws.send_json({"type": "budget_update", "budget": budget.to_client_dict()})
+
+                if budget.tripped:
+                    await ws.send_json(
+                        {
+                            "type": "safety_event",
+                            "event": {
+                                "id": f"evt_{secrets.token_hex(4)}",
+                                "tier": "tier3",
+                                "verdict": "block",
+                                "latencyMs": 0.1,
+                                "summary": f"Circuit breaker tripped — blocked execution: {budget.trip_reason}",
+                                "timestampMs": int(time.time() * 1000),
+                            },
+                        }
+                    )
+                    continue
 
                 if plan.requires_reviewing_gate:
                     req, nonce = reviewing_gate.open_gate(

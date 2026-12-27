@@ -17,22 +17,29 @@ export async function POST(req: NextRequest) {
 
   const orchestrator = process.env.ORCHESTRATOR_INTERNAL_URL;
   if (orchestrator && body.gateId) {
-    const upstream = await fetch(`${orchestrator}/api/gate/resolve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        gate_id: body.gateId,
-        approved: Boolean(body.approved),
-        physical_click: true,
-        source: "physical_browser_click",
-        nonce: body.nonce ?? "",
-      }),
-      cache: "no-store",
-    });
-    if (upstream.ok) {
-      return NextResponse.json(await upstream.json(), {
+    try {
+      const upstream = await fetch(`${orchestrator}/api/gate/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gate_id: body.gateId,
+          approved: Boolean(body.approved),
+          physical_click: true,
+          source: "physical_browser_click",
+          nonce: body.nonce ?? "",
+        }),
+        cache: "no-store",
+      });
+      const payload = await upstream.json().catch(() => ({ error: "Invalid orchestrator response" }));
+      return NextResponse.json(payload, {
+        status: upstream.status,
         headers: { "Cache-Control": "no-store" },
       });
+    } catch {
+      return NextResponse.json(
+        { error: "Orchestrator unreachable; gate clearance failed closed." },
+        { status: 502, headers: { "Cache-Control": "no-store" } }
+      );
     }
   }
 
