@@ -1,0 +1,52 @@
+# Google Cloud Run — Singapore (asia-southeast1) Free-Tier Orchestrator Config
+# Co-located with E2B Desktop (ap-southeast-1) for ~2 ms orchestrator-to-sandbox hops.
+# Free tier: 180k vCPU-s, 360k GiB-s, 2M requests/mo.
+# Note: Cloud Run enforces a 60-min max WebSocket timeout; the browser client reconnects seamlessly.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: cloud-skydive-orchestrator
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "true"
+        run.googleapis.com/sessionAffinity: "true"
+    spec:
+      timeoutSeconds: 3600
+      containerConcurrency: 20
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT_ID/cloud-skydive/orchestrator:latest
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              cpu: "1"
+              memory: "512Mi"
+          env:
+            - name: CLOUD_SKYDIVE_REGION
+              value: "ap-southeast-1"
+            - name: GEMINI_LIVE_MODEL
+              value: "gemini-live-1"
+            - name: GEMINI_FALLBACK_MODEL
+              value: "gemini-4-hydrogen"
+            - name: E2B_TEMPLATE
+              value: "personal-skydive-2vcpu-4gb"
+            - name: MAX_STEPS_PER_RUN
+              value: "25"
+            - name: MAX_ESTIMATED_SPEND_USD_PER_RUN
+              value: "2.00"
+            - name: CONTEXT_COMPACTION_TOKEN_CEILING
+              value: "180000"
+            - name: ORCHESTRATOR_CORS_ORIGINS
+              value: "https://cloud-skydive-hazaritejash-5397s-projects.vercel.app"
+            # Add these via Secret Manager or --update-secrets / --set-env-vars (NEVER commit real keys):
+            # - E2B_API_KEY
+            # - GOOGLE_API_KEY
+            # - AUTH_VAULT_MASTER_KEY_B64
+            # - LAKERA_GUARD_API_KEY (optional)

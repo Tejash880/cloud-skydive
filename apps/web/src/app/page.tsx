@@ -36,7 +36,7 @@ const INSTANT_WORDS = new Set([
 ]);
 
 export default function CloudSkydivePage() {
-  const [mode, setMode] = useState<SessionMode>("gpt_live_1_2_audio");
+  const [mode, setMode] = useState<SessionMode>("gemini_live_1");
   const [sandboxPaused, setSandboxPaused] = useState(false);
   const [sessionId] = useState(() => "demo-sg-001");
   const [novncUrl] = useState<string | null>(null);
