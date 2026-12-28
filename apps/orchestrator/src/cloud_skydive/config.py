@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 @dataclass(frozen=True)
 class Settings:
     region: str = field(default_factory=lambda: os.getenv("CLOUD_SKYDIVE_REGION", "ap-southeast-1"))
+    personal_access_token: str = field(default_factory=lambda: os.getenv("PERSONAL_ACCESS_TOKEN", ""))
     inr_per_usd: float = field(default_factory=lambda: float(os.getenv("INR_PER_USD", "92.86")))
 
     # Framebuffer pinned to 1280x800 (Anthropic computer_toolset_20260801 GA safe)
@@ -81,3 +82,4 @@ class Settings:
 
 def get_settings() -> Settings:
     return Settings()
+

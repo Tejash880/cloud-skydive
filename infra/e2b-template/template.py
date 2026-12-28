@@ -58,7 +58,7 @@ def build_template() -> None:
         .copy(str(HERE / "daemon.py"), "/opt/skydive/daemon.py")
         .copy(str(HERE / "egress-allowlist.json"), "/opt/skydive/egress-allowlist.json")
         .run_cmd("chmod +x /opt/skydive/start-desktop.sh /opt/skydive/daemon.py")
-        .set_start_cmd("/opt/skydive/start-desktop.sh", wait_for_port=None)
+        .set_start_cmd("/opt/skydive/start-desktop.sh", "test -S /tmp/skydive-daemon.sock")
     )
 
     result = Template.build(
@@ -73,3 +73,4 @@ def build_template() -> None:
 
 if __name__ == "__main__":
     build_template()
+

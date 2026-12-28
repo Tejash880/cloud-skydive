@@ -19,7 +19,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -50,6 +50,21 @@ circuit_breaker = RunCircuitBreaker(
     max_spend_usd=settings.max_spend_usd_per_run,
     compaction_ceiling=settings.context_compaction_ceiling,
 )
+
+
+def _live_credentials_configured() -> bool:
+    return bool(settings.e2b_api_key or settings.google_api_key or settings.openai_api_key)
+
+
+def require_personal_access(authorization: str | None = Header(default=None)) -> None:
+    """Keep billable provider credentials inaccessible from the public internet."""
+    if not _live_credentials_configured():
+        return
+    if not settings.personal_access_token:
+        raise HTTPException(status_code=503, detail="Personal access is not configured")
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(token, settings.personal_access_token):
+        raise HTTPException(status_code=401, detail="Personal access required")
 
 
 async def _orphan_sweeper_loop() -> None:
@@ -123,12 +138,14 @@ async def health() -> dict[str, object]:
     }
 
 
-@app.post("/api/session/start")
+@app.post("/api/session/start", dependencies=[Depends(require_personal_access)])
 async def session_start(payload: SessionStartRequest, response: Response) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    if payload.mode not in {"ptt_lean", "gemini_live_1"}:
+        raise HTTPException(status_code=400, detail="This $0 deployment only supports text control and Gemini Live")
     session_id = payload.session_id or f"sess_{uuid.uuid4().hex[:12]}"
-    sandbox = sandbox_manager.start_or_resume(session_id)
     ephemeral = await token_minter.mint(payload.mode)
+    sandbox = sandbox_manager.start_or_resume(session_id)
     return {
         "sessionId": session_id,
         "sandbox": {
@@ -152,7 +169,7 @@ async def session_start(payload: SessionStartRequest, response: Response) -> dic
     }
 
 
-@app.post("/api/session/pause")
+@app.post("/api/session/pause", dependencies=[Depends(require_personal_access)])
 async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
     info = sandbox_manager.pause(payload.session_id)
     if info is None:
@@ -160,7 +177,7 @@ async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
     return {"ok": True, "state": info.state, "sessionId": info.session_id}
 
 
-@app.post("/api/auth/vault/fill")
+@app.post("/api/auth/vault/fill", dependencies=[Depends(require_personal_access)])
 async def vault_fill(payload: VaultFillRequest) -> dict[str, object]:
     """Never return raw credentials to caller/LLM — perform exact-origin check & return status only."""
     try:
@@ -173,7 +190,7 @@ async def vault_fill(payload: VaultFillRequest) -> dict[str, object]:
     return {"ok": True, "alias": payload.alias, "status": "injected_via_cdp_outside_llm_context"}
 
 
-@app.post("/api/gate/resolve")
+@app.post("/api/gate/resolve", dependencies=[Depends(require_personal_access)])
 async def gate_resolve(payload: GateResolveRequest) -> dict[str, object]:
     try:
         resolved = reviewing_gate.resolve_physical(
@@ -192,7 +209,13 @@ async def gate_resolve(payload: GateResolveRequest) -> dict[str, object]:
 
 @app.websocket("/ws/control")
 async def control_socket(ws: WebSocket) -> None:
-    await ws.accept()
+    if _live_credentials_configured():
+        protocols = [p.strip() for p in ws.headers.get("sec-websocket-protocol", "").split(",")]
+        token = next((p.removeprefix("token.") for p in protocols if p.startswith("token.")), "")
+        if not settings.personal_access_token or not secrets.compare_digest(token, settings.personal_access_token):
+            await ws.close(code=1008)
+            return
+    await ws.accept(subprotocol="skydive" if "skydive" in ws.headers.get("sec-websocket-protocol", "") else None)
     active_nonces: dict[str, str] = {}
     # Fresh per-WebSocket-session breaker so one tripped session never locks out future sessions
     session_breaker = RunCircuitBreaker(
@@ -395,3 +418,4 @@ async def control_socket(ws: WebSocket) -> None:
                     )
     except WebSocketDisconnect:
         return
+

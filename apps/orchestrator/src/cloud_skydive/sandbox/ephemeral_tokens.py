@@ -80,21 +80,24 @@ class EphemeralTokenMinter:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 inter = await client.post(
                     "https://generativelanguage.googleapis.com/v1beta/interactions",
-                    params={"key": self.settings.google_api_key},
+                    headers={"x-goog-api-key": self.settings.google_api_key},
                     json={"model": self.settings.gemini_live_model, "store": False},
                 )
                 inter.raise_for_status()
                 interaction_id = inter.json()["id"]
                 tok = await client.post(
                     f"https://generativelanguage.googleapis.com/v1beta/interactions/{interaction_id}/auth_tokens",
-                    params={"key": self.settings.google_api_key},
+                    headers={"x-goog-api-key": self.settings.google_api_key},
                     json={},
                 )
                 tok.raise_for_status()
+                auth_token = tok.json().get("auth_token")
+                if not auth_token:
+                    raise ValueError("Gemini did not return an auth_token")
                 return EphemeralSessionToken(
                     provider="google_gemini_live_1",
                     model=self.settings.gemini_live_model,
-                    token=tok.json().get("token"),
+                    token=auth_token,
                     interaction_id=interaction_id,
                     standby_idle_seconds=30,
                     video_enabled=True,
@@ -136,3 +139,4 @@ class EphemeralTokenMinter:
                 video_enabled=video_enabled,
                 demo_mode=False,
             )
+

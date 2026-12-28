@@ -20,7 +20,10 @@ export async function POST(req: NextRequest) {
     try {
       const upstream = await fetch(`${orchestrator}/api/gate/resolve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(req.headers.get("authorization") ? { Authorization: req.headers.get("authorization")! } : {}),
+        },
         body: JSON.stringify({
           gate_id: body.gateId,
           approved: Boolean(body.approved),
@@ -44,12 +47,8 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json(
-    {
-      ok: true,
-      gateId: body.gateId,
-      status: body.approved ? "APPROVED" : "DENIED",
-      clearanceSource: "physical_browser_click",
-    },
-    { headers: { "Cache-Control": "no-store" } }
+    { error: "Orchestrator is not configured; gate clearance failed closed." },
+    { status: 503, headers: { "Cache-Control": "no-store" } }
   );
 }
+

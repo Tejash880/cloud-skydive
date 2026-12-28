@@ -31,3 +31,6 @@ services:
         sync: false
       - key: GOOGLE_API_KEY
         sync: false
+      - key: PERSONAL_ACCESS_TOKEN
+        sync: false
+

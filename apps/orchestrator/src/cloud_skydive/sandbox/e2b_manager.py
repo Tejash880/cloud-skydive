@@ -52,6 +52,10 @@ class E2BSandboxManager:
         now = time.time()
         existing = self._sessions.get(session_id)
         if existing is not None:
+            if existing.state == "paused" and self.settings.e2b_api_key and not existing.sandbox_id.startswith("demo-"):
+                from e2b_desktop import Sandbox  # type: ignore[import-not-found]
+
+                Sandbox.connect(existing.sandbox_id)
             existing.state = "running" if self.settings.e2b_api_key else "demo"
             existing.last_heartbeat_at = now
             return existing
@@ -78,9 +82,6 @@ class E2BSandboxManager:
         desktop.stream.start(require_auth=True)
         auth_key = desktop.stream.get_auth_key()
         novnc_url = desktop.stream.get_url(auth_key=auth_key, view_only=False)
-        # Always start long-lived daemon with timeout=0
-        desktop.commands.run("/opt/skydive/start-desktop.sh", background=True, timeout=0)
-
         info = SandboxSessionInfo(
             session_id=session_id,
             sandbox_id=desktop.sandbox_id,
@@ -102,12 +103,12 @@ class E2BSandboxManager:
         info = self._sessions.get(session_id)
         if info is None:
             return None
-        info.state = "paused"
         if self.settings.e2b_api_key and not info.sandbox_id.startswith("demo-"):
             from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
             desktop = Sandbox.connect(info.sandbox_id)
             desktop.pause()
+        info.state = "paused"
         return info
 
     def needs_rollover(self, session_id: str, now: float | None = None) -> bool:
@@ -127,3 +128,4 @@ class E2BSandboxManager:
                 self.pause(sid)
                 paused_ids.append(sid)
         return paused_ids
+
