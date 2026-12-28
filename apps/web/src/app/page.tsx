@@ -9,6 +9,7 @@ import {
   type RunBudgetState,
   type SafetyTelemetryEvent,
   type ServerControlFrame,
+  type RunFrame,
   type SessionMode,
 } from "@cloud-skydive/shared";
 import { DesktopViewport } from "@/components/DesktopViewport";
@@ -16,7 +17,7 @@ import { VoiceControlBar } from "@/components/VoiceControlBar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { SafetyTelemetryPanel } from "@/components/SafetyTelemetryPanel";
 
-import { useWebRtcSession, type LiveVoiceSession } from "@/hooks/useWebRtcSession";
+import { useWebRtcSession, type TaskReply } from "@/hooks/useWebRtcSession";
 import { useSessionLifecycle } from "@/hooks/useSessionLifecycle";
 
 const INSTANT_WORDS = new Set([
@@ -37,7 +38,6 @@ const INSTANT_WORDS = new Set([
 
 interface SessionStartResponse {
   sessionId?: string;
-  voice?: LiveVoiceSession;
   sandbox?: {
     sandboxId?: string;
     region?: string;
@@ -52,7 +52,10 @@ export default function CloudSkydivePage() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [accessToken, setAccessToken] = useState("");
-  const [voiceSession, setVoiceSession] = useState<LiveVoiceSession | null>(null);
+  const [automatic, setAutomatic] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [steps, setSteps] = useState<string[]>([]);
+  const pending = useRef<{id:string; resolve:(reply:TaskReply)=>void} | null>(null);
   const [sandboxId, setSandboxId] = useState<string>("not started");
   const [sandboxRegion, setSandboxRegion] = useState<string>("us-east-1");
   const [novncUrl, setNovncUrl] = useState<string | null>(null);
@@ -78,13 +81,42 @@ export default function CloudSkydivePage() {
   const lastEscRef = useRef<number>(0);
   const sessionIdRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const voiceCommandRef = useRef<(text: string) => void>(() => undefined);
-  const voice = useWebRtcSession(mode, voiceSession, (text) => voiceCommandRef.current(text));
+  const finishRun = useCallback((message:string, ok=false) => {
+    const item = pending.current;
+    if (!item) return;
+    pending.current = null;
+    setBusy(false);
+    setLastCommandNote(message);
+    item.resolve({ok, message});
+  }, []);
+  const launch = useCallback((goal:string):Promise<TaskReply> => {
+    const ws = wsRef.current;
+    if (pending.current || ws?.readyState !== WebSocket.OPEN || !sessionIdRef.current)
+      return Promise.resolve({ok:false,message:"Desktop busy or disconnected."});
+    const text = goal.trim();
+    if (!text || text.length > 1800) return Promise.resolve({ok:false,message:"Use a shorter goal."});
+    const id = crypto.randomUUID();
+    setSteps([]);
+    setBusy(true);
+    setLastCommandNote("Starting task…");
+    return new Promise(resolve => {
+      pending.current = {id, resolve};
+      try { ws.send(JSON.stringify({type:"run",runId:id,sessionId:sessionIdRef.current,text})); }
+      catch { finishRun("Connection lost. Task stopped."); }
+    });
+  },[finishRun]);
+  const stopTask = useCallback(() => {
+    const ws=wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:"abort",reason:"voice_barge_in"}));
+    finishRun("Task stopped.");
+  },[finishRun]);
+  const voice = useWebRtcSession(mode, accessToken, sessionId, launch, stopTask);
   const handleHidden = useCallback(() => {
+    finishRun("Desktop paused.");
     voice.stopMic();
     setSandboxPaused(true);
     setLastCommandNote("Pause requested. Resume to reconnect.");
-  }, [voice.stopMic]);
+  }, [voice.stopMic,finishRun]);
   useSessionLifecycle(sessionId, Boolean(sessionId) && !sandboxPaused, accessToken, handleHidden);
 
   useEffect(() => {
@@ -112,7 +144,7 @@ export default function CloudSkydivePage() {
             ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
           },
           body: JSON.stringify({
-            mode: targetMode,
+            mode: "ptt_lean", // Mint a fresh voice token only on an explicit audio action.
             ...(existingSessionId ? { sessionId: existingSessionId } : {}),
           }),
           cache: "no-store",
@@ -135,7 +167,7 @@ export default function CloudSkydivePage() {
           setSandboxRegion(data.sandbox.region);
         }
         setNovncUrl(data.sandbox?.novncUrl ?? null);
-        setVoiceSession(data.voice ?? null);
+        setSteps([]);
         setSandboxPaused(data.sandbox?.state === "paused");
         setLastCommandNote(data.sandbox?.novncUrl
           ? `Live E2B desktop connected (${data.sandbox.sandboxId})`
@@ -200,6 +232,18 @@ export default function CloudSkydivePage() {
             return;
           }
 
+          if (frame.type === "run") {
+            const event: RunFrame = frame;
+            if (event.runId !== pending.current?.id) return;
+            if (event.state === "step") {
+              setSteps(prev => [...prev, event.step + " · " + event.action + " · " + event.message]);
+            }
+            if (["done","blocked","stopped"].includes(event.state)) {
+              setSteps(prev => [...prev, event.state + " · " + event.message]);
+              finishRun(event.message, event.state === "done");
+            } else setLastCommandNote(event.message);
+            return;
+          }
           if (frame.type === "pong") {
             return;
           }
@@ -263,6 +307,7 @@ export default function CloudSkydivePage() {
             return;
           }
           if (frame.type === "abort_ack") {
+            finishRun("Task stopped.");
             setPendingGate(null);
             setShapes([
               {
@@ -291,6 +336,9 @@ export default function CloudSkydivePage() {
         };
 
         ws.onclose = () => {
+          if (closedByUnmount || wsRef.current !== ws) return;
+          finishRun("Connection lost. Check the desktop before retrying.");
+          voice.stopMic();
           setWsConnected(false);
           if (wsRef.current === ws) wsRef.current = null;
           if (pingTimer) {
@@ -317,7 +365,7 @@ export default function CloudSkydivePage() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [pushSafetyEvent, accessToken, sessionId, sandboxPaused, handleHidden]);
+  }, [pushSafetyEvent, accessToken, sessionId, sandboxPaused, handleHidden, finishRun, voice.stopMic]);
 
   const handleAbort = useCallback(
     (source: "double_esc" | "stop_button" | "voice_barge_in" = "stop_button") => {
@@ -371,6 +419,10 @@ export default function CloudSkydivePage() {
       }
 
       const ws = wsRef.current;
+      if (automatic && !INSTANT_WORDS.has(lower) && !/^(?:open |visit |go to |navigate to )?https?:\/\/\S+$/i.test(lower)) {
+        void launch(sanitized);
+        return;
+      }
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(
           JSON.stringify({
@@ -388,9 +440,8 @@ export default function CloudSkydivePage() {
       return;
 
     },
-    [handleAbort, mode, pushSafetyEvent]
+    [handleAbort, mode, pushSafetyEvent, automatic, launch]
   );
-  voiceCommandRef.current = handleDispatch;
 
   const handleResolveGate = useCallback(
     (gateId: string, approved: boolean) => {
@@ -421,6 +472,7 @@ export default function CloudSkydivePage() {
 
     const activeId = sessionIdRef.current;
     if (!activeId) return;
+    if (pending.current) stopTask();
     voice.stopMic();
     try {
       const res = await fetch("/api/session/pause", {
@@ -439,7 +491,7 @@ export default function CloudSkydivePage() {
     }
     setSandboxPaused(true);
     setLastCommandNote(`MicroVM paused ($0/hr compute) · ${activeId ?? "demo"}`);
-  }, [mode, sandboxPaused, startOrResumeSession, accessToken, voice]);
+  }, [mode, sandboxPaused, startOrResumeSession, accessToken, voice, stopTask]);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 px-4 py-4 md:px-6">
@@ -489,7 +541,7 @@ export default function CloudSkydivePage() {
         />
         <button
           type="button"
-          disabled={!accessToken || starting}
+          disabled={!accessToken || starting || busy || voice.state.connected || voice.state.connecting}
           onClick={() => void startOrResumeSession(mode, sessionIdRef.current)}
           className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
         >
@@ -515,20 +567,32 @@ export default function CloudSkydivePage() {
             onModeChange={setMode}
             voice={voice.state}
             sandboxPaused={sandboxPaused}
-            onToggleMic={voice.toggleMic}
+            ready={Boolean(wsConnected && novncUrl && !sandboxPaused)}
+            onConnect={test=>void voice.connect(test)}
+            onStopVoice={()=>{voice.stopMic(); if(pending.current) stopTask();}}
+            onSample={file=>void voice.playSample(file)}
             onTogglePause={() => void handleTogglePause()}
             onAbort={() => handleAbort("stop_button")}
           />
           {novncUrl && !sandboxPaused && <p role="status" className="text-sm text-slate-300">{lastCommandNote}</p>}
-          <CommandPalette disabled={!wsConnected || !novncUrl || sandboxPaused} onDispatch={handleDispatch} />
+          <label className="flex items-center gap-2 text-sm text-slate-200">
+            <input className="accent-cyan-400" type="checkbox" checked={automatic} disabled={busy}
+              onChange={e=>setAutomatic(e.target.checked)}/>
+            Multi-step text tasks · up to 25 steps or 4 minutes
+          </label>
+          <CommandPalette disabled={busy || !wsConnected || !novncUrl || sandboxPaused} onDispatch={handleDispatch} />
         </section>
 
         <aside className="flex flex-col gap-4">
+          {(busy || steps.length > 0) && <section className="rounded-xl border border-cyan-900 bg-[#0d1324] p-4 text-sm text-slate-300">
+            <h2 className="mb-2 font-semibold text-cyan-300">{busy ? "Working…" : "Task history"}</h2>
+            <ol aria-live="polite" className="space-y-2 break-words">{steps.map((s,i)=><li key={i}>{s}</li>)}</ol>
+          </section>}
           <SafetyTelemetryPanel events={safetyEvents} budget={budget} />
           <section className="rounded-xl border border-slate-800 p-4 text-sm text-slate-300">
             <h2 className="mb-2 font-semibold text-white">Personal session</h2>
             <p>Desktop time uses E2B credit. Sessions pause after 15 minutes or when this tab is hidden.</p>
-            <p className="mt-2">AI commands send the current desktop screenshot to Gemini. Use the desktop directly for private information.</p>
+            <p className="mt-2">AI tasks send desktop screenshots to Gemini at each step. Use manual control for sensitive actions. STOP cancels future steps.</p>
           </section>
         </aside>
       </div>

@@ -130,13 +130,20 @@ export interface InstantCommandMatch {
 }
 
 export type ClientControlFrame =
+  | { type: "run"; runId: string; text: string; sessionId: string }
   | { type: "ping"; ts: number }
   | { type: "task"; text: string; mode: SessionMode }
   | { type: "instant_command"; text: string }
   | { type: "approval_response"; gateId: string; approved: boolean; physicalClick: true; nonce: string }
   | { type: "abort"; reason: "double_esc" | "stop_button" | "voice_barge_in" };
 
+export type RunFrame = {
+  type: "run"; runId: string; step?: number; message: string; action?: string;
+  state: "observing" | "acting" | "step" | "done" | "blocked" | "stopped";
+};
+
 export type ServerControlFrame =
+  | RunFrame
   | { type: "pong"; ts: number }
   | { type: "status"; sandboxState: "running" | "paused" | "rolling_over" | "demo"; activeLayer: ControlLayer; message: string; rttMs?: number }
   | { type: "hud_event"; event: HudShape }
@@ -156,3 +163,4 @@ export function scaleSandboxCoords(
     y: (y / SANDBOX_HEIGHT) * viewportHeight,
   };
 }
+

@@ -13,7 +13,7 @@ const QUICK_CHIPS = [
   { label: "next tab", note: "Shortcut" },
   { label: "Open https://github.com", note: "Direct" },
   { label: "refresh", note: "Shortcut" },
-  { label: "Send email", note: "Gate" },
+  { label: "Open https://github.com then scroll down once and read a heading", note: "Task" },
 ];
 
 export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
@@ -40,8 +40,8 @@ export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           disabled={disabled}
-          placeholder='Enter one desktop command…'
-          className="flex-1 rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/70"
+          placeholder='Describe a desktop task…'
+          className="min-w-0 flex-1 rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/70"
         />
         <button
           type="submit"

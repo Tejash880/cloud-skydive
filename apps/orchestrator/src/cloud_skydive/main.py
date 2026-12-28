@@ -25,6 +25,7 @@ from pydantic import BaseModel
 
 from cloud_skydive.config import get_settings
 from cloud_skydive.control.executor import LiveTaskExecutor
+from cloud_skydive.control.agent import run_goal
 from cloud_skydive.instant_grammar import parse_instant_command
 from cloud_skydive.router.circuit_breaker import RunCircuitBreaker
 from cloud_skydive.safety.tier0_sanitizer import sanitize_untrusted_text
@@ -38,6 +39,41 @@ settings = get_settings()
 sandbox_manager = E2BSandboxManager(settings)
 token_minter = EphemeralTokenMinter(settings)
 task_executor = LiveTaskExecutor(settings)
+runs: dict[str, asyncio.Task] = {}
+
+
+def stop_run(sid: str) -> None:
+    task = runs.get(sid)
+    if task and not task.done() and not task.cancelling():
+        task.cancel()
+
+
+async def serve_run(ws: WebSocket, sid: str, run_id: str, goal: str) -> None:
+    session = sandbox_manager._sessions[sid]
+    owner = asyncio.current_task()
+
+    async def emit(frame):
+        await ws.send_json({"type": "run", "runId": run_id, **frame})
+
+    def active():
+        return (runs.get(sid) is owner and not owner.cancelling() and session.state == "running"
+                and time.time() - session.started_at < 900)
+
+    try:
+        async with asyncio.timeout(245):
+            state, message = await run_goal(task_executor, session.sandbox_id, goal, active, emit)
+    except asyncio.CancelledError:
+        state, message = "stopped", "Task stopped. No more actions will be sent."
+    except TimeoutError:
+        state, message = "stopped", "Task timed out."
+    except Exception:
+        state, message = "stopped", "Task interrupted."
+    finally:
+        if runs.get(sid) is owner:
+            runs.pop(sid, None)
+    with contextlib.suppress(Exception):
+        await emit({"state": state, "message": message})
+
 classifier = PromptInjectionClassifier(
     lakera_api_key=settings.lakera_guard_api_key,
     prompt_guard_endpoint=settings.prompt_guard_endpoint,
@@ -129,6 +165,7 @@ async def health() -> dict[str, object]:
     return {
         "ok": True,
         "access": "personal-v1",
+        "autonomy": "screen-loop-v1",
         "service": "cloud-skydive-orchestrator",
         "region": settings.region,
         "sandbox_resolution": f"{settings.sandbox_width}x{settings.sandbox_height}",
@@ -152,6 +189,8 @@ async def session_start(payload: SessionStartRequest, response: Response) -> dic
     except Exception as exc:
         raise HTTPException(502, "Voice setup failed. Try text control.") from exc
     try:
+        for sid in list(runs):
+            stop_run(sid)
         sandbox = sandbox_manager.start_or_resume(session_id)
     except Exception as exc:
         raise HTTPException(502, f"Desktop unavailable ({type(exc).__name__})") from exc
@@ -178,8 +217,24 @@ async def session_start(payload: SessionStartRequest, response: Response) -> dic
     }
 
 
+@app.post("/api/session/voice", dependencies=[Depends(require_personal_access)])
+async def voice_start(payload: SessionPauseRequest, response: Response) -> dict[str, object]:
+    response.headers["Cache-Control"] = "no-store, private"
+    current = sandbox_manager._sessions.get(payload.session_id)
+    if not settings.provider_activation_verified or not settings.google_api_key:
+        raise HTTPException(503, "Free voice service unavailable")
+    if not current or current.state != "running":
+        raise HTTPException(409, "Start or resume your desktop first.")
+    try:
+        voice = await token_minter.mint("gemini_live_1")
+        return {"token": voice.token, "interactionId": voice.interaction_id}
+    except Exception as exc:
+        raise HTTPException(502, "Gemini Live is unavailable. Check the free quota.") from exc
+
+
 @app.post("/api/session/pause", dependencies=[Depends(require_personal_access)])
 async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
+    stop_run(payload.session_id)
     info = sandbox_manager.pause(payload.session_id)
     if info is None:
         return {"ok": True, "state": "not_found", "sessionId": payload.session_id}
@@ -221,6 +276,7 @@ async def control_socket(ws: WebSocket) -> None:
             await ws.close(code=1013)
             return
     await ws.accept(subprotocol="skydive" if "skydive" in ws.headers.get("sec-websocket-protocol", "") else None)
+    owned: asyncio.Task | None = None
     active_nonces: dict[str, str] = {}
     # Fresh per-WebSocket-session breaker so one tripped session never locks out future sessions
     session_breaker = RunCircuitBreaker(
@@ -253,7 +309,26 @@ async def control_socket(ws: WebSocket) -> None:
                 await ws.send_json({"type": "pong", "ts": msg.get("ts", int(time.time() * 1000))})
                 continue
 
+            if msg_type == "run":
+                sid = msg.get("sessionId")
+                rid = str(msg.get("runId", ""))[:80]
+                goal = msg.get("text")
+                session = sandbox_manager._sessions.get(sid) if isinstance(sid, str) else None
+                error = None
+                if not sid or not rid or not isinstance(goal, str) or not session or session.state != "running":
+                    error = "Start a live desktop first."
+                elif (owned and not owned.done()) or (sid in runs and not runs[sid].done()):
+                    error = "A task is already running."
+                if error:
+                    await ws.send_json({"type":"run", "runId":rid, "state":"blocked", "message":error})
+                else:
+                    owned = asyncio.create_task(serve_run(ws, sid, rid, goal))
+                    runs[sid] = owned
+                continue
+
             if msg_type == "abort":
+                if owned and not owned.done():
+                    owned.cancel()
                 t0 = time.perf_counter()
                 aborted_count = reviewing_gate.abort_all()
                 active_nonces.clear()
@@ -300,6 +375,14 @@ async def control_socket(ws: WebSocket) -> None:
 
             if msg_type in ("task", "instant_command"):
                 raw_text = str(msg.get("text", ""))
+                if any(not task.done() for task in runs.values()):
+                    if parse_instant_command(raw_text).command in ("stop", "pause"):
+                        for sid in list(runs):
+                            stop_run(sid)
+                    else:
+                        await ws.send_json({"type":"status", "sandboxState":"running", "activeLayer":"layer3_vision",
+                                            "message":"Stop the current task first.", "rttMs":0})
+                        continue
                 mode = str(msg.get("mode", "gemini_live_1"))
                 session_id = msg.get("sessionId")
                 if isinstance(session_id, str) and session_id:
@@ -449,4 +532,12 @@ async def control_socket(ws: WebSocket) -> None:
                     )
     except WebSocketDisconnect:
         return
+    finally:
+        if owned and not owned.done():
+            owned.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await owned
+        for sid, task in list(runs.items()):
+            if task is owned:
+                runs.pop(sid, None)
 

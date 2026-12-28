@@ -9,7 +9,10 @@ interface VoiceControlBarProps {
   onModeChange: (mode: SessionMode) => void;
   voice: VoiceState;
   sandboxPaused: boolean;
-  onToggleMic: () => void;
+  ready: boolean;
+  onConnect: (test:boolean) => void;
+  onSample: (file: File) => void;
+  onStopVoice: () => void;
   onTogglePause: () => void;
   onAbort: () => void;
 }
@@ -24,7 +27,7 @@ export function VoiceControlBar({
   onModeChange,
   voice,
   sandboxPaused,
-  onToggleMic,
+  ready, onConnect, onSample, onStopVoice,
   onTogglePause,
   onAbort,
 }: VoiceControlBarProps) {
@@ -44,20 +47,18 @@ export function VoiceControlBar({
           ))}
         </select>
 
-        <button
-          type="button"
-          onClick={onToggleMic}
-          disabled={mode !== "gemini_live_1"}
-          className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-            voice.micActive
-              ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-              : "border border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/60"
-          }`}
-        >
-          {voice.micActive ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-          {voice.micActive ? "Mic Live" : "Start microphone"}
-        </button>
-        {voice.lastWarning && <span role="status" className="max-w-sm text-xs text-amber-300">{voice.lastWarning}</span>}
+        {mode === "gemini_live_1" && <>
+          <button type="button" disabled={!ready && !voice.connected && !voice.connecting}
+            onClick={() => voice.connected || voice.connecting ? onStopVoice() : onConnect(false)}
+            className="flex items-center gap-1.5 rounded-xl bg-cyan-400 px-3 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40">
+            {voice.micActive ? <Mic className="h-4 w-4"/> : <MicOff className="h-4 w-4"/>}
+            {voice.connecting ? "Cancel connection" : voice.connected ? "End voice" : "Start microphone"}
+          </button>
+          {!voice.connected && !voice.connecting && <button type="button" disabled={!ready}
+            onClick={() => onConnect(true)} className="text-xs text-cyan-300 disabled:opacity-40">
+            Test with audio file
+          </button>}
+        </>}
       </div>
 
       <div className="flex items-center gap-2">
@@ -80,6 +81,22 @@ export function VoiceControlBar({
           STOP (2×Esc)
         </button>
       </div>
+      {mode === "gemini_live_1" && <div className="w-full min-w-0 space-y-1 text-xs text-slate-300">
+        <p role="status">{voice.connecting ? "Connecting to Gemini Live…" : voice.connected ?
+          (voice.testing ? "File test · Microphone off" : "Listening · Say stop to end a task") +
+          (voice.heardAudio ? " · Reply audio received" : "") :
+          "Start a desktop first. Speak to Gemini or ask it to operate the desktop."}</p>
+        <p className="text-slate-400">Audio goes to Google. Desktop requests may trigger multiple actions. Keep private information off screen.</p>
+        {voice.testing && voice.connected && <label className="block">Send audio to Gemini
+          <input className="block w-full" type="file" accept="audio/*" onChange={e=>{
+            const file=e.currentTarget.files?.[0]; if(file) onSample(file); e.currentTarget.value="";
+          }}/>
+        </label>}
+        {voice.lastWarning && <p role="alert" className="text-amber-300">{voice.lastWarning}</p>}
+        <div aria-live="polite" className="space-y-1 break-words">
+          {voice.lines.map((line,i)=><p key={i}>{line}</p>)}
+        </div>
+      </div>}
     </div>
   );
 }

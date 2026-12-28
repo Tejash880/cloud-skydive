@@ -21,8 +21,8 @@ import httpx
 from cloud_skydive.config import Settings
 from cloud_skydive.safety.tier0_sanitizer import is_domain_allowed
 
-ActionKind = Literal["navigate", "click", "type", "key", "scroll", "noop"]
-VALID_ACTIONS: frozenset[str] = frozenset({"navigate", "click", "type", "key", "scroll", "noop"})
+ActionKind = Literal["navigate", "click", "type", "key", "scroll", "noop", "done", "wait", "blocked"]
+VALID_ACTIONS: frozenset[str] = frozenset({"navigate", "click", "type", "key", "scroll", "noop", "done", "wait", "blocked"})
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 _PLANNER_SYSTEM_PROMPT = (
@@ -121,7 +121,8 @@ class LiveTaskExecutor:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    async def _plan_with_gemini(self, goal: str, active_layer: str, screenshot: bytes | None = None) -> PlannedAction:
+    async def _plan_with_gemini(self, goal: str, active_layer: str, screenshot: bytes | None = None,
+                                *, instructions: str = _PLANNER_SYSTEM_PROMPT) -> PlannedAction:
         model = self.settings.gemini_fallback_model or "gemini-3.5-flash-lite"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         parts: list[dict[str, object]] = [{
@@ -138,7 +139,7 @@ class LiveTaskExecutor:
                 url,
                 headers={"x-goog-api-key": self.settings.google_api_key},
                 json={
-                    "systemInstruction": {"parts": [{"text": _PLANNER_SYSTEM_PROMPT}]},
+                    "systemInstruction": {"parts": [{"text": instructions}]},
                     "contents": [
                         {
                             "role": "user",
@@ -154,7 +155,17 @@ class LiveTaskExecutor:
             resp.raise_for_status()
             data = resp.json()
             text = data["candidates"][0]["content"]["parts"][0]["text"]
-            return _parse_action_json(text, self.settings.sandbox_width, self.settings.sandbox_height)
+            parsed = _parse_action_json(text, self.settings.sandbox_width, self.settings.sandbox_height)
+            if instructions != _PLANNER_SYSTEM_PROMPT:
+                raw = json.loads(_CODE_FENCE_RE.sub("", text.strip()))
+                if parsed.action == "click" and not all(
+                    type(raw.get(k)) is int and 0 <= raw[k] < limit
+                    for k, limit in (("x", self.settings.sandbox_width), ("y", self.settings.sandbox_height))
+                ):
+                    raise ValueError("Invalid click")
+                if parsed.action == "scroll" and raw.get("direction") not in ("up", "down"):
+                    raise ValueError("Invalid scroll")
+            return parsed
 
     async def _plan_with_openai(self, goal: str, active_layer: str) -> PlannedAction:
         model = self.settings.openai_router_model or "gpt-6-luna"
