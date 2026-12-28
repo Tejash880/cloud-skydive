@@ -18,7 +18,9 @@ services:
       - key: GEMINI_LIVE_MODEL
         value: gemini-live-1
       - key: GEMINI_FALLBACK_MODEL
-        value: gemini-4-hydrogen
+        value: gemini-3.5-flash-lite
+      - key: PROVIDER_ACTIVATION_VERIFIED
+        value: "false"
       - key: MAX_STEPS_PER_RUN
         value: "25"
       - key: MAX_ESTIMATED_SPEND_USD_PER_RUN

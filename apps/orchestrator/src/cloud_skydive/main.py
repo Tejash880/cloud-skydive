@@ -141,6 +141,8 @@ async def health() -> dict[str, object]:
 @app.post("/api/session/start", dependencies=[Depends(require_personal_access)])
 async def session_start(payload: SessionStartRequest, response: Response) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    if _live_credentials_configured() and not settings.provider_activation_verified:
+        raise HTTPException(status_code=503, detail="Live providers are locked until $0 billing is verified")
     if payload.mode not in {"ptt_lean", "gemini_live_1"}:
         raise HTTPException(status_code=400, detail="This $0 deployment only supports text control and Gemini Live")
     session_id = payload.session_id or f"sess_{uuid.uuid4().hex[:12]}"
@@ -179,15 +181,8 @@ async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
 
 @app.post("/api/auth/vault/fill", dependencies=[Depends(require_personal_access)])
 async def vault_fill(payload: VaultFillRequest) -> dict[str, object]:
-    """Never return raw credentials to caller/LLM — perform exact-origin check & return status only."""
-    try:
-        # In live deployment, decrypted secret is injected directly via local CDP outside model context.
-        _ = auth_vault.release_for_origin(payload.alias, payload.active_url)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return {"ok": True, "alias": payload.alias, "status": "injected_via_cdp_outside_llm_context"}
+    """Fail closed until a real out-of-process credential injection path exists."""
+    raise HTTPException(status_code=501, detail="Credential autofill is not implemented")
 
 
 @app.post("/api/gate/resolve", dependencies=[Depends(require_personal_access)])
@@ -214,6 +209,9 @@ async def control_socket(ws: WebSocket) -> None:
         token = next((p.removeprefix("token.") for p in protocols if p.startswith("token.")), "")
         if not settings.personal_access_token or not secrets.compare_digest(token, settings.personal_access_token):
             await ws.close(code=1008)
+            return
+        if not settings.provider_activation_verified:
+            await ws.close(code=1013)
             return
     await ws.accept(subprotocol="skydive" if "skydive" in ws.headers.get("sec-websocket-protocol", "") else None)
     active_nonces: dict[str, str] = {}

@@ -45,3 +45,11 @@ def test_live_credentials_require_personal_access(monkeypatch) -> None:
     except WebSocketDisconnect:
         pass
 
+    # Even valid credentials cannot spend credits until the provider billing state
+    # has been checked and the explicit activation switch is enabled.
+    assert client.post(
+        "/api/session/start",
+        json={"mode": "ptt_lean"},
+        headers={"Authorization": "Bearer test-secret"},
+    ).status_code == 503
+

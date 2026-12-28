@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 class Settings:
     region: str = field(default_factory=lambda: os.getenv("CLOUD_SKYDIVE_REGION", "ap-southeast-1"))
     personal_access_token: str = field(default_factory=lambda: os.getenv("PERSONAL_ACCESS_TOKEN", ""))
+    provider_activation_verified: bool = field(
+        default_factory=lambda: os.getenv("PROVIDER_ACTIVATION_VERIFIED", "false").lower() == "true"
+    )
     inr_per_usd: float = field(default_factory=lambda: float(os.getenv("INR_PER_USD", "92.86")))
 
     # Framebuffer pinned to 1280x800 (Anthropic computer_toolset_20260801 GA safe)
@@ -44,7 +47,7 @@ class Settings:
     anthropic_opus_model: str = field(default_factory=lambda: os.getenv("ANTHROPIC_OPUS_MODEL", "claude-opus-5-6"))
     openai_terra_model: str = field(default_factory=lambda: os.getenv("OPENAI_TERRA_MODEL", "gpt-6.1-terra"))
     openai_router_model: str = field(default_factory=lambda: os.getenv("OPENAI_ROUTER_MODEL", "gpt-6-luna"))
-    gemini_fallback_model: str = field(default_factory=lambda: os.getenv("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen"))
+    gemini_fallback_model: str = field(default_factory=lambda: os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"))
 
     # Mandatory cost-leak protections
     max_steps_per_run: int = field(default_factory=lambda: int(os.getenv("MAX_STEPS_PER_RUN", "25")))

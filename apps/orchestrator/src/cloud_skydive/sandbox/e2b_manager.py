@@ -28,6 +28,7 @@ class SandboxSessionInfo:
     novnc_url: str | None
     started_at: float
     last_heartbeat_at: float
+    last_timeout_refresh_at: float | None = None
     last_rollover_at: float | None = None
     metadata: dict[str, object] = field(default_factory=dict)
 
@@ -78,10 +79,19 @@ class E2BSandboxManager:
         # Live E2B Desktop creation using the exact pause-on-timeout blueprint contract
         from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
+        # A personal workspace must never run two desktop instances by accident.
+        for other_id, other in self._sessions.items():
+            if other_id != session_id and other.state == "running":
+                self.pause(other_id)
         desktop = Sandbox.create(**self.build_create_kwargs())
-        desktop.stream.start(require_auth=True)
-        auth_key = desktop.stream.get_auth_key()
-        novnc_url = desktop.stream.get_url(auth_key=auth_key, view_only=False)
+        try:
+            desktop.stream.start(require_auth=True)
+            auth_key = desktop.stream.get_auth_key()
+            novnc_url = desktop.stream.get_url(auth_key=auth_key, view_only=False)
+        except Exception:
+            # A failed stream setup must not leave an untracked billable VM running.
+            desktop.pause()
+            raise
         info = SandboxSessionInfo(
             session_id=session_id,
             sandbox_id=desktop.sandbox_id,
@@ -91,13 +101,29 @@ class E2BSandboxManager:
             novnc_url=novnc_url,
             started_at=now,
             last_heartbeat_at=now,
+            last_timeout_refresh_at=now,
         )
         self._sessions[session_id] = info
         return info
 
     def heartbeat(self, session_id: str) -> None:
-        if session_id in self._sessions:
-            self._sessions[session_id].last_heartbeat_at = time.time()
+        info = self._sessions.get(session_id)
+        if info is None:
+            return
+        now = time.time()
+        info.last_heartbeat_at = now
+        if (
+            info.state == "running"
+            and self.settings.e2b_api_key
+            and (info.last_timeout_refresh_at is None or now - info.last_timeout_refresh_at >= 60)
+        ):
+            from e2b_desktop import Sandbox  # type: ignore[import-not-found]
+
+            try:
+                Sandbox.connect(info.sandbox_id, timeout=self.settings.e2b_timeout_seconds)
+                info.last_timeout_refresh_at = now
+            except Exception as exc:
+                info.metadata["heartbeat_error"] = type(exc).__name__
 
     def pause(self, session_id: str) -> SandboxSessionInfo | None:
         info = self._sessions.get(session_id)
