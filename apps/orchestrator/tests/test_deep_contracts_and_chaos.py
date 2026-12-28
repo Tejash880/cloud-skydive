@@ -109,7 +109,7 @@ async def test_chaos_ephemeral_token_minter_success_and_error_paths() -> None:
 
     auth_resp = MagicMock()
     auth_resp.raise_for_status.return_value = None
-    auth_resp.json.return_value = {"token": "ephem_gem"}
+    auth_resp.json.return_value = {"auth_token": "ephem_gem"}
 
     gem_client = AsyncMock()
     gem_client.__aenter__.return_value = gem_client
@@ -198,3 +198,4 @@ def test_malformed_http_payloads_return_422_never_500() -> None:
     assert client.post("/api/session/pause", json={}).status_code == 422
     assert client.post("/api/auth/vault/fill", json={"alias": "only-alias"}).status_code == 422
     assert client.post("/api/gate/resolve", json={"approved": "not-a-bool"}).status_code == 422
+

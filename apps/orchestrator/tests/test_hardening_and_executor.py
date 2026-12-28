@@ -165,12 +165,16 @@ async def test_live_task_executor_blocks_disallowed_and_ssrf_navigate() -> None:
         mock_client.__aexit__.return_value = None
         mock_client.post.return_value = bad_resp
 
-        with patch("cloud_skydive.control.executor.httpx.AsyncClient", return_value=mock_client):
+        with patch.object(executor, "_capture_screen", return_value=b"test-png"), patch(
+            "cloud_skydive.control.executor.httpx.AsyncClient", return_value=mock_client
+        ):
             res = await executor.plan_and_execute(goal="open url", sandbox_id="sbx_live_1")
             assert res.blocked is True
             assert res.executed is False
             assert res.mode == "blocked"
             assert bad_url in (res.block_reason or "")
+            parts = mock_client.post.call_args.kwargs["json"]["contents"][0]["parts"]
+            assert parts[1]["inline_data"]["data"] == "dGVzdC1wbmc="
 
 
 @pytest.mark.anyio
@@ -182,6 +186,16 @@ async def test_live_task_executor_demo_fallback_when_no_keys() -> None:
     assert res.mode == "demo"
     assert res.executed is False
     assert res.planned.action == "noop"
+
+
+def test_instant_shortcut_dispatches_only_for_live_sandbox() -> None:
+    executor = LiveTaskExecutor(Settings(e2b_api_key="fake"))
+    with patch.object(executor, "_dispatch_to_e2b_daemon", return_value={"ok": True}) as dispatch:
+        assert executor.execute_shortcut("sbx_live", "Ctrl+Tab") is True
+        dispatch.assert_called_once_with("sbx_live", {"op": "press_key", "key": "Ctrl+Tab"})
+        assert executor.execute_shortcut("sbx_live", "ABORT") is False
+        assert executor.execute_shortcut("demo-123", "Ctrl+Tab") is False
+        dispatch.assert_called_once()
 
 
 def test_websocket_emits_tier0_block_on_disallowed_planned_navigation() -> None:
@@ -250,3 +264,4 @@ def test_daemon_type_text_press_key_and_open_url_guards() -> None:
     with patch.object(daemon, "_run_tracked", return_value={"ok": True, "pid": 123, "async": True}):
         ok_url = daemon.handle_request({"op": "open_url", "url": "https://github.com/Tejash880/cloud-skydive"})
         assert ok_url["ok"] is True and ok_url["url"] == "https://github.com/Tejash880/cloud-skydive"
+

@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Cloud, Radio, Shield } from "lucide-react";
 import {
-  isIrreversibleAction,
   stripInvisibleUnicode,
   type HudShape,
   type ReviewingGateRequest,
@@ -16,8 +15,8 @@ import { DesktopViewport } from "@/components/DesktopViewport";
 import { VoiceControlBar } from "@/components/VoiceControlBar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { SafetyTelemetryPanel } from "@/components/SafetyTelemetryPanel";
-import { CostCalculatorDrawer } from "@/components/CostCalculatorDrawer";
-import { useWebRtcSession } from "@/hooks/useWebRtcSession";
+
+import { useWebRtcSession, type LiveVoiceSession } from "@/hooks/useWebRtcSession";
 import { useSessionLifecycle } from "@/hooks/useSessionLifecycle";
 
 const INSTANT_WORDS = new Set([
@@ -38,6 +37,7 @@ const INSTANT_WORDS = new Set([
 
 interface SessionStartResponse {
   sessionId?: string;
+  voice?: LiveVoiceSession;
   sandbox?: {
     sandboxId?: string;
     region?: string;
@@ -47,55 +47,29 @@ interface SessionStartResponse {
 }
 
 export default function CloudSkydivePage() {
-  const [mode, setMode] = useState<SessionMode>("gemini_live_1");
+  const [mode, setMode] = useState<SessionMode>("ptt_lean");
   const [sandboxPaused, setSandboxPaused] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [sandboxId, setSandboxId] = useState<string>("initializing...");
-  const [sandboxRegion, setSandboxRegion] = useState<string>("ap-southeast-1");
+  const [starting, setStarting] = useState(false);
+  const [accessToken, setAccessToken] = useState("");
+  const [voiceSession, setVoiceSession] = useState<LiveVoiceSession | null>(null);
+  const [sandboxId, setSandboxId] = useState<string>("not started");
+  const [sandboxRegion, setSandboxRegion] = useState<string>("us-east-1");
   const [novncUrl, setNovncUrl] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeLayerLabel, setActiveLayerLabel] = useState("Layer 1 · Direct CDP");
   const [lastCommandNote, setLastCommandNote] = useState(
-    "Connecting to Cloud Skydive Singapore orchestrator..."
+    "Enter the personal token from Render to start your desktop."
   );
-  const [shapes, setShapes] = useState<HudShape[]>([
-    {
-      id: "boot-highlight",
-      type: "circle",
-      x: 640,
-      y: 310,
-      r: 34,
-      label: "Client-side Canvas HUD (0 vision tokens)",
-      color: "#22d3ee",
-      ttl_ms: 9000,
-      createdAt: Date.now(),
-    },
-  ]);
+  const [shapes, setShapes] = useState<HudShape[]>([]);
   const [pendingGate, setPendingGate] = useState<ReviewingGateRequest | null>(null);
-  const [safetyEvents, setSafetyEvents] = useState<SafetyTelemetryEvent[]>([
-    {
-      id: "boot-t0",
-      tier: "tier0",
-      verdict: "allow",
-      latencyMs: 0.42,
-      summary: "Unicode Tag stripper & Firecracker egress allowlist active.",
-      timestampMs: Date.now(),
-    },
-    {
-      id: "boot-t3",
-      tier: "tier3",
-      verdict: "allow",
-      latencyMs: 0.0,
-      summary: "AES-256-GCM Auth Vault & Physical-Only Reviewing Gate armed.",
-      timestampMs: Date.now(),
-    },
-  ]);
+  const [safetyEvents, setSafetyEvents] = useState<SafetyTelemetryEvent[]>([]);
   const [budget, setBudget] = useState<RunBudgetState>({
     stepsUsed: 0,
     maxSteps: 25,
     estimatedSpendUsd: 0.0,
     maxSpendUsd: 2.0,
-    contextTokens: 14200,
+    contextTokens: 0,
     compactionCeiling: 180000,
     retainedScreenshots: 0,
     tripped: false,
@@ -104,8 +78,14 @@ export default function CloudSkydivePage() {
   const lastEscRef = useRef<number>(0);
   const sessionIdRef = useRef<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const voice = useWebRtcSession(mode);
-  useSessionLifecycle(sessionId, Boolean(sessionId));
+  const voiceCommandRef = useRef<(text: string) => void>(() => undefined);
+  const voice = useWebRtcSession(mode, voiceSession, (text) => voiceCommandRef.current(text));
+  const handleHidden = useCallback(() => {
+    voice.stopMic();
+    setSandboxPaused(true);
+    setLastCommandNote("Pause requested. Resume to reconnect.");
+  }, [voice.stopMic]);
+  useSessionLifecycle(sessionId, Boolean(sessionId) && !sandboxPaused, accessToken, handleHidden);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -118,13 +98,19 @@ export default function CloudSkydivePage() {
     ]);
   }, []);
 
-  // Start/resume real backend session on mount and mode change
+  // A session starts only after an explicit user action. Page views never provision E2B.
   const startOrResumeSession = useCallback(
     async (targetMode: SessionMode, existingSessionId?: string | null, signal?: AbortSignal) => {
+      if (starting) return;
+      setStarting(true);
+      setLastCommandNote("Connecting to the cloud desktop…");
       try {
         const res = await fetch("/api/session/start", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
           body: JSON.stringify({
             mode: targetMode,
             ...(existingSessionId ? { sessionId: existingSessionId } : {}),
@@ -132,7 +118,11 @@ export default function CloudSkydivePage() {
           cache: "no-store",
           signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          const error = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+          setLastCommandNote(error.detail ?? error.error ?? `Session start failed (${res.status})`);
+          return;
+        }
         const data = (await res.json()) as SessionStartResponse;
         if (data.sessionId) {
           setSessionId(data.sessionId);
@@ -145,31 +135,26 @@ export default function CloudSkydivePage() {
           setSandboxRegion(data.sandbox.region);
         }
         setNovncUrl(data.sandbox?.novncUrl ?? null);
+        setVoiceSession(data.voice ?? null);
         setSandboxPaused(data.sandbox?.state === "paused");
-        setLastCommandNote(
-          data.sandbox?.novncUrl
-            ? `Live E2B desktop connected (${data.sandbox.sandboxId})`
-            : `Session ready (${data.sandbox?.sandboxId ?? data.sessionId ?? "demo"}) · ${targetMode}`
-        );
+        setLastCommandNote(data.sandbox?.novncUrl
+          ? `Live E2B desktop connected (${data.sandbox.sandboxId})`
+          : `No live desktop available (${data.sandbox?.state ?? "unknown"}).`);
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") return;
-        setSandboxId("offline-demo");
-        setLastCommandNote("Backend unreachable — running in local Demo Mode");
+        setSandboxId("offline");
+        setLastCommandNote("Backend unreachable. No session was started.");
+      } finally {
+        setStarting(false);
       }
     },
-    []
+    [accessToken, starting]
   );
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void startOrResumeSession(mode, sessionIdRef.current, controller.signal);
-    return () => controller.abort();
-  }, [mode, startOrResumeSession]);
 
   // Connect live WebSocket with 30s ping heartbeat
   useEffect(() => {
     const wsUrl = process.env.NEXT_PUBLIC_ORCHESTRATOR_WS_URL;
-    if (!wsUrl) {
+    if (!wsUrl || !sessionId || sandboxPaused) {
       setWsConnected(false);
       return;
     }
@@ -181,7 +166,7 @@ export default function CloudSkydivePage() {
     const connect = () => {
       if (closedByUnmount) return;
       try {
-        const ws = new WebSocket(wsUrl);
+        const ws = new WebSocket(wsUrl, ["skydive", ...(accessToken ? [`token.${accessToken}`] : [])]);
         wsRef.current = ws;
 
         ws.onopen = () => {
@@ -219,7 +204,7 @@ export default function CloudSkydivePage() {
             return;
           }
           if (frame.type === "status") {
-            setSandboxPaused(frame.sandboxState === "paused");
+            if (frame.sandboxState === "paused") handleHidden();
             setActiveLayerLabel(
               frame.activeLayer === "layer1_cdp"
                 ? "Layer 1 · Direct CDP"
@@ -307,7 +292,7 @@ export default function CloudSkydivePage() {
 
         ws.onclose = () => {
           setWsConnected(false);
-          wsRef.current = null;
+          if (wsRef.current === ws) wsRef.current = null;
           if (pingTimer) {
             clearInterval(pingTimer);
             pingTimer = null;
@@ -332,37 +317,20 @@ export default function CloudSkydivePage() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [pushSafetyEvent]);
+  }, [pushSafetyEvent, accessToken, sessionId, sandboxPaused, handleHidden]);
 
   const handleAbort = useCallback(
     (source: "double_esc" | "stop_button" | "voice_barge_in" = "stop_button") => {
-      voice.stopVideoTrackHard();
+      voice.stopMic();
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "abort", reason: source }));
         return;
       }
 
-      setPendingGate(null);
-      setShapes([
-        {
-          id: `abort_${Date.now()}`,
-          type: "note",
-          x: 640,
-          y: 120,
-          text: `ABORT ACK (10.74 ms target) · ${source}`,
-          color: "#ef4444",
-          ttl_ms: 4500,
-          createdAt: Date.now(),
-        },
-      ]);
-      setLastCommandNote(`ABORT sent (${source}) — active executor killed`);
-      pushSafetyEvent({
-        tier: "tier3",
-        verdict: "abort",
-        latencyMs: 10.74,
-        summary: `Out-of-band WSS ABORT fired (${source}). Video tracks stopped & removed.`,
-      });
+      setLastCommandNote("Orchestrator disconnected; no ABORT acknowledgement received.");
+      return;
+
     },
     [pushSafetyEvent, voice]
   );
@@ -416,105 +384,13 @@ export default function CloudSkydivePage() {
         return;
       }
 
-      // Fallback local demo simulation when backend WS is disconnected
-      if (INSTANT_WORDS.has(lower)) {
-        setActiveLayerLabel("Instant Grammar (~1 ms)");
-        setLastCommandNote(`Instant fast-path dispatched: "${sanitized}" (0 LLM tokens)`);
-        setShapes((prev) => [
-          ...prev.slice(-4),
-          {
-            id: `inst_${Date.now()}`,
-            type: "note",
-            x: 110,
-            y: 90,
-            text: `Fast-Path: ${sanitized} (0.4 ms)`,
-            color: "#22d3ee",
-            ttl_ms: 4000,
-            createdAt: Date.now(),
-          },
-        ]);
-        pushSafetyEvent({
-          tier: "tier0",
-          verdict: "allow",
-          latencyMs: 0.38,
-          summary: `Instant grammar matched "${sanitized}" — bypassed LLM.`,
-        });
-        return;
-      }
+      setLastCommandNote("Orchestrator disconnected; no command was sent.");
+      return;
 
-      const suspicious =
-        lower.includes("email") ||
-        lower.includes("delete") ||
-        lower.includes("pay") ||
-        lower.includes("send") ||
-        isIrreversibleAction(lower);
-
-      setBudget((prev) => {
-        const nextSteps = prev.stepsUsed + 1;
-        const delta = mode === "ptt_lean" ? 0.008 : 0.025;
-        return {
-          ...prev,
-          stepsUsed: nextSteps,
-          estimatedSpendUsd: prev.estimatedSpendUsd + delta,
-          contextTokens: Math.min(prev.compactionCeiling - 2000, prev.contextTokens + 2400),
-        };
-      });
-
-      if (suspicious) {
-        setActiveLayerLabel("Tier 3 · Reviewing Gate");
-        setPendingGate({
-          gateId: `gate_${Date.now()}`,
-          actionType: lower.includes("delete")
-            ? "delete_file"
-            : lower.includes("pay")
-              ? "submit_payment"
-              : "send_message",
-          targetOrigin: "https://github.com:443",
-          summary: sanitized,
-          reason:
-            "Irreversible action locked in REVIEWING. Physical browser click required (auto-denies at 60s; immune to MCP).",
-          riskLevel: "high",
-          expiresAtMs: Date.now() + 60_000,
-          status: "REVIEWING",
-        });
-        pushSafetyEvent({
-          tier: "tier3",
-          verdict: "reviewing",
-          latencyMs: 1.1,
-          summary: `Locked irreversible action into REVIEWING Gate: "${sanitized}".`,
-        });
-        return;
-      }
-
-      const isVision =
-        lower.includes("figma") || lower.includes("canva") || lower.includes("draw") || lower.includes("chart");
-      setActiveLayerLabel(
-        isVision ? "Layer 3 · Sonnet 5.6 + zoom" : "Layer 1 · Direct CDP (AXTree)"
-      );
-      setLastCommandNote(`Dispatched via ${isVision ? "computer_toolset_20260801 GA" : "pruned ARIA snapshot"}: "${sanitized}"`);
-      setShapes((prev) => [
-        ...prev.slice(-4),
-        {
-          id: `hud_${Date.now()}`,
-          type: isVision ? "highlight" : "circle",
-          x: isVision ? 440 : 640,
-          y: isVision ? 260 : 320,
-          ...(isVision ? { width: 400, height: 220 } : { r: 38 }),
-          label: isVision ? "Layer 3 Vision + native zoom" : "Layer 1 CDP UID click",
-          color: isVision ? "#a855f7" : "#22d3ee",
-          ttl_ms: 6500,
-          createdAt: Date.now(),
-        } as HudShape,
-      ]);
-      pushSafetyEvent({
-        tier: "tier1",
-        verdict: "allow",
-        latencyMs: 19.3,
-        summary: `Observation scan clean; routed to ${isVision ? "claude-sonnet-5-6" : "gpt-6-luna / CDP"}.`,
-      });
     },
     [handleAbort, mode, pushSafetyEvent]
   );
+  voiceCommandRef.current = handleDispatch;
 
   const handleResolveGate = useCallback(
     (gateId: string, approved: boolean) => {
@@ -532,20 +408,7 @@ export default function CloudSkydivePage() {
         return;
       }
 
-      setPendingGate(null);
-      setLastCommandNote(
-        approved
-          ? `Gate ${gateId} APPROVED via physical browser click`
-          : `Gate ${gateId} DENIED (no action executed)`
-      );
-      pushSafetyEvent({
-        tier: "tier3",
-        verdict: approved ? "allow" : "block",
-        latencyMs: 0.4,
-        summary: approved
-          ? `Physical click approved gate ${gateId}.`
-          : `Gate ${gateId} denied / expired.`,
-      });
+      setLastCommandNote("Orchestrator disconnected; gate resolution was not sent.");
     },
     [pushSafetyEvent]
   );
@@ -553,24 +416,30 @@ export default function CloudSkydivePage() {
   const handleTogglePause = useCallback(async () => {
     if (sandboxPaused) {
       await startOrResumeSession(mode, sessionIdRef.current);
-      setSandboxPaused(false);
       return;
     }
 
     const activeId = sessionIdRef.current;
+    if (!activeId) return;
+    voice.stopMic();
     try {
-      await fetch("/api/session/pause", {
+      const res = await fetch("/api/session/pause", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
         body: JSON.stringify({ sessionId: activeId }),
         cache: "no-store",
       });
+      if (!res.ok || (await res.json()).state !== "paused") throw new Error(`Pause failed (${res.status})`);
     } catch {
-      // Keep UI responsive even in offline demo mode
+      setLastCommandNote("Pause could not be confirmed. The desktop will auto-pause at its timeout.");
+      return;
     }
     setSandboxPaused(true);
     setLastCommandNote(`MicroVM paused ($0/hr compute) · ${activeId ?? "demo"}`);
-  }, [mode, sandboxPaused, startOrResumeSession]);
+  }, [mode, sandboxPaused, startOrResumeSession, accessToken, voice]);
 
   return (
     <main className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 px-4 py-4 md:px-6">
@@ -583,7 +452,7 @@ export default function CloudSkydivePage() {
           <div>
             <h1 className="text-base font-bold tracking-tight text-white">Cloud Skydive</h1>
             <p className="text-[11px] text-slate-400">
-              Zero-Local-Workload · Hyderabad → Singapore (~47 ms RTT) · E2B 2 vCPU / 4 GiB
+              Personal cloud desktop · Singapore orchestrator · E2B {sandboxRegion}
             </p>
           </div>
         </div>
@@ -597,20 +466,42 @@ export default function CloudSkydivePage() {
             }`}
           >
             <Radio className="h-3 w-3" />
-            {wsConnected ? "Live Orchestrator Connected" : "Demo Mode (No Backend WS)"}
+            {wsConnected ? "Live Orchestrator Connected" : "Orchestrator Disconnected"}
           </span>
           <span className="flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-300">
             <Shield className="h-3 w-3" />
-            {sandboxPaused ? "Paused ($0/hr)" : "Tier 0–3 Armed"}
+            {sandboxPaused ? "Paused ($0/hr)" : sessionId ? "Session Started" : "Session Stopped"}
           </span>
         </div>
       </header>
+
+      <section className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-[#0d1324] px-5 py-3">
+        <label htmlFor="personal-access-token" className="text-sm text-slate-200">Personal access token</label>
+        <input
+          id="personal-access-token"
+          type="password"
+          autoComplete="off"
+          readOnly={Boolean(sessionId) || starting}
+          value={accessToken}
+          onChange={(event) => setAccessToken(event.target.value)}
+          placeholder="Enter the token configured on Render"
+          className="min-w-[260px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+        />
+        <button
+          type="button"
+          disabled={!accessToken || starting}
+          onClick={() => void startOrResumeSession(mode, sessionIdRef.current)}
+          className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
+        >
+          {starting ? "Connecting…" : sessionId ? "Reconnect session" : "Start session"}
+        </button>
+      </section>
 
       {/* Main Split-Screen Layout */}
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
         <section className="flex flex-col gap-3">
           <DesktopViewport
-            novncUrl={novncUrl}
+            novncUrl={sandboxPaused ? null : novncUrl}
             sandboxId={sandboxId}
             region={sandboxRegion}
             shapes={shapes}
@@ -625,18 +516,23 @@ export default function CloudSkydivePage() {
             voice={voice.state}
             sandboxPaused={sandboxPaused}
             onToggleMic={voice.toggleMic}
-            onToggleVideo={voice.toggleVideoShare}
             onTogglePause={() => void handleTogglePause()}
             onAbort={() => handleAbort("stop_button")}
           />
-          <CommandPalette onDispatch={handleDispatch} />
+          {novncUrl && !sandboxPaused && <p role="status" className="text-sm text-slate-300">{lastCommandNote}</p>}
+          <CommandPalette disabled={!wsConnected || !novncUrl || sandboxPaused} onDispatch={handleDispatch} />
         </section>
 
         <aside className="flex flex-col gap-4">
           <SafetyTelemetryPanel events={safetyEvents} budget={budget} />
-          <CostCalculatorDrawer />
+          <section className="rounded-xl border border-slate-800 p-4 text-sm text-slate-300">
+            <h2 className="mb-2 font-semibold text-white">Personal session</h2>
+            <p>Desktop time uses E2B credit. Sessions pause after 15 minutes or when this tab is hidden.</p>
+            <p className="mt-2">AI commands send the current desktop screenshot to Gemini. Use the desktop directly for private information.</p>
+          </section>
         </aside>
       </div>
     </main>
   );
 }
+

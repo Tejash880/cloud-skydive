@@ -9,11 +9,11 @@ interface CommandPaletteProps {
 }
 
 const QUICK_CHIPS = [
-  { label: "scroll down", note: "~1ms" },
-  { label: "next tab", note: "~1ms" },
-  { label: "Export CSV in GitHub", note: "CDP" },
-  { label: "Draw flowchart in Figma", note: "Vision" },
-  { label: "Send invoice email to client", note: "Gate" },
+  { label: "scroll down", note: "Shortcut" },
+  { label: "next tab", note: "Shortcut" },
+  { label: "Open https://github.com", note: "Gemini" },
+  { label: "refresh", note: "Shortcut" },
+  { label: "Send email", note: "Gate" },
 ];
 
 export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
@@ -40,7 +40,7 @@ export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           disabled={disabled}
-          placeholder='Speak or type: "scroll down", "open LibreOffice", "delete temp.txt" (triggers Gate)…'
+          placeholder='Enter one desktop command…'
           className="flex-1 rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-cyan-500/70"
         />
         <button
@@ -62,6 +62,7 @@ export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
           <button
             key={chip.label}
             type="button"
+            disabled={disabled}
             onClick={() => submit(chip.label)}
             className="flex items-center gap-1 rounded-full border border-slate-700/70 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-cyan-500/60 hover:text-cyan-200"
           >
@@ -74,3 +75,4 @@ export function CommandPalette({ onDispatch, disabled }: CommandPaletteProps) {
     </div>
   );
 }
+

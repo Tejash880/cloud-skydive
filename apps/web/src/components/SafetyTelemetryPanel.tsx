@@ -49,7 +49,7 @@ export function SafetyTelemetryPanel({ events, budget }: SafetyTelemetryPanelPro
 
         <div>
           <div className="mb-1 flex justify-between text-slate-400">
-            <span>Run Spend Cap</span>
+            <span>Estimated run usage</span>
             <span className="font-mono text-slate-200">
               ${budget.estimatedSpendUsd.toFixed(3)} / ${budget.maxSpendUsd.toFixed(2)}
             </span>
@@ -107,3 +107,4 @@ export function SafetyTelemetryPanel({ events, budget }: SafetyTelemetryPanelPro
     </div>
   );
 }
+

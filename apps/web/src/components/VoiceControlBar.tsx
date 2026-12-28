@@ -1,6 +1,6 @@
 "use client";
 
-import { Mic, MicOff, Video, VideoOff, OctagonX, Pause, Play } from "lucide-react";
+import { Mic, MicOff, OctagonX, Pause, Play } from "lucide-react";
 import type { SessionMode } from "@cloud-skydive/shared";
 import type { VoiceState } from "@/hooks/useWebRtcSession";
 
@@ -10,17 +10,13 @@ interface VoiceControlBarProps {
   voice: VoiceState;
   sandboxPaused: boolean;
   onToggleMic: () => void;
-  onToggleVideo: () => void;
   onTogglePause: () => void;
   onAbort: () => void;
 }
 
 const MODE_OPTIONS: { id: SessionMode; label: string; rate: string }[] = [
-  { id: "ptt_lean", label: "PTT Lean (Terra)", rate: "$0.55/hr" },
-  { id: "gemini_live_1", label: "Gemini Live 1", rate: "$1.71/hr" },
-  { id: "gpt_live_1_2_audio", label: "gpt-live-1.2 Audio", rate: "$2.90/hr" },
-  { id: "gpt_live_1_2_video", label: "gpt-live-1.2 Video", rate: "$3.39/hr" },
-  { id: "max_accuracy", label: "Max (Opus 5.6)", rate: "$3.35/hr" },
+  { id: "ptt_lean", label: "Text control", rate: "E2B credit" },
+  { id: "gemini_live_1", label: "Gemini Live 1", rate: "Free quota + E2B credit" },
 ];
 
 export function VoiceControlBar({
@@ -29,7 +25,6 @@ export function VoiceControlBar({
   voice,
   sandboxPaused,
   onToggleMic,
-  onToggleVideo,
   onTogglePause,
   onAbort,
 }: VoiceControlBarProps) {
@@ -52,6 +47,7 @@ export function VoiceControlBar({
         <button
           type="button"
           onClick={onToggleMic}
+          disabled={mode !== "gemini_live_1"}
           className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
             voice.micActive
               ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
@@ -59,22 +55,9 @@ export function VoiceControlBar({
           }`}
         >
           {voice.micActive ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-          {voice.micActive ? "Mic Live" : mode === "ptt_lean" ? "Hold / PTT" : "Standby ($0.02/m)"}
+          {voice.micActive ? "Mic Live" : "Start microphone"}
         </button>
-
-        <button
-          type="button"
-          onClick={onToggleVideo}
-          className={`flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-            voice.videoActive
-              ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
-              : "border border-slate-700 bg-slate-900 text-slate-200 hover:border-amber-500/60"
-          }`}
-          title="Always calls track.stop() + removeTrack() on off to prevent black-frame billing"
-        >
-          {voice.videoActive ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
-          {voice.videoActive ? "Stop Video Track" : "Video Off"}
-        </button>
+        {voice.lastWarning && <span role="status" className="max-w-sm text-xs text-amber-300">{voice.lastWarning}</span>}
       </div>
 
       <div className="flex items-center gap-2">
@@ -100,3 +83,4 @@ export function VoiceControlBar({
     </div>
   );
 }
+

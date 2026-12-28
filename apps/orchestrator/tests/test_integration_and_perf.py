@@ -25,25 +25,24 @@ def test_http_vault_and_gate_integration_contracts() -> None:
     orch_main.auth_vault.store("github", "https://github.com/login", "top-secret-pw")
     client = TestClient(orch_main.app)
 
-    # Vault fill: exact origin succeeds WITHOUT ever leaking secret in JSON response
+    # Vault fill is unavailable until a real credential injection path exists.
     ok = client.post("/api/auth/vault/fill", json={"alias": "github", "active_url": "https://github.com/login"})
-    assert ok.status_code == 200
+    assert ok.status_code == 501
     assert "top-secret-pw" not in ok.text
-    assert ok.json()["status"] == "injected_via_cdp_outside_llm_context"
 
-    # Vault fill: phishing origin rejected 403
+    # No origin may claim a successful fill.
     bad_origin = client.post(
         "/api/auth/vault/fill",
         json={"alias": "github", "active_url": "https://github.com.phish.test/login"},
     )
-    assert bad_origin.status_code == 403
+    assert bad_origin.status_code == 501
 
-    # Vault fill: missing alias returns 404
+    # No alias may claim a successful fill.
     missing = client.post(
         "/api/auth/vault/fill",
         json={"alias": "nonexistent", "active_url": "https://github.com/login"},
     )
-    assert missing.status_code == 404
+    assert missing.status_code == 501
 
     # Gate resolve: MCP call blocked with 403
     req, nonce = orch_main.reviewing_gate.open_gate(
@@ -114,7 +113,7 @@ def test_websocket_end_to_end_control_safety_gate_and_abort() -> None:
         t0_evt = ws.receive_json()
         assert t0_evt["type"] == "safety_event" and t0_evt["event"]["tier"] == "tier0"
         hud_inst = ws.receive_json()
-        assert hud_inst["type"] == "hud_event" and "Fast-Path: scroll_down" in hud_inst["event"]["text"]
+        assert hud_inst["type"] == "hud_event" and hud_inst["event"]["text"] == "Could not execute scroll_down"
 
         # Safe normal task -> budget_update + hud_event
         ws.send_json({"type": "task", "text": "open github repository issues", "mode": "ptt_lean"})
@@ -202,3 +201,4 @@ def test_http_burst_load_smoke() -> None:
         assert r.status_code == 200
     p95 = sorted(latencies)[int(len(latencies) * 0.95)]
     assert p95 < 50.0, f"/health burst p95 exceeded 50ms: {p95:.2f} ms"
+

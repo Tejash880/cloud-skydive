@@ -19,7 +19,7 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -50,6 +50,21 @@ circuit_breaker = RunCircuitBreaker(
     max_spend_usd=settings.max_spend_usd_per_run,
     compaction_ceiling=settings.context_compaction_ceiling,
 )
+
+
+def _live_credentials_configured() -> bool:
+    return bool(settings.e2b_api_key or settings.google_api_key or settings.openai_api_key)
+
+
+def require_personal_access(authorization: str | None = Header(default=None)) -> None:
+    """Keep billable provider credentials inaccessible from the public internet."""
+    if not _live_credentials_configured():
+        return
+    if not settings.personal_access_token:
+        raise HTTPException(status_code=503, detail="Personal access is not configured")
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not secrets.compare_digest(token, settings.personal_access_token):
+        raise HTTPException(status_code=401, detail="Personal access required")
 
 
 async def _orphan_sweeper_loop() -> None:
@@ -113,6 +128,7 @@ class GateResolveRequest(BaseModel):
 async def health() -> dict[str, object]:
     return {
         "ok": True,
+        "access": "personal-v1",
         "service": "cloud-skydive-orchestrator",
         "region": settings.region,
         "sandbox_resolution": f"{settings.sandbox_width}x{settings.sandbox_height}",
@@ -123,12 +139,22 @@ async def health() -> dict[str, object]:
     }
 
 
-@app.post("/api/session/start")
+@app.post("/api/session/start", dependencies=[Depends(require_personal_access)])
 async def session_start(payload: SessionStartRequest, response: Response) -> dict[str, object]:
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    if _live_credentials_configured() and not settings.provider_activation_verified:
+        raise HTTPException(status_code=503, detail="Live providers are locked until $0 billing is verified")
+    if payload.mode not in {"ptt_lean", "gemini_live_1"}:
+        raise HTTPException(status_code=400, detail="This $0 deployment only supports text control and Gemini Live")
     session_id = payload.session_id or f"sess_{uuid.uuid4().hex[:12]}"
-    sandbox = sandbox_manager.start_or_resume(session_id)
-    ephemeral = await token_minter.mint(payload.mode)
+    try:
+        ephemeral = await token_minter.mint(payload.mode)
+    except Exception as exc:
+        raise HTTPException(502, "Voice setup failed. Try text control.") from exc
+    try:
+        sandbox = sandbox_manager.start_or_resume(session_id)
+    except Exception as exc:
+        raise HTTPException(502, f"Desktop unavailable ({type(exc).__name__})") from exc
     return {
         "sessionId": session_id,
         "sandbox": {
@@ -152,7 +178,7 @@ async def session_start(payload: SessionStartRequest, response: Response) -> dic
     }
 
 
-@app.post("/api/session/pause")
+@app.post("/api/session/pause", dependencies=[Depends(require_personal_access)])
 async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
     info = sandbox_manager.pause(payload.session_id)
     if info is None:
@@ -160,20 +186,13 @@ async def session_pause(payload: SessionPauseRequest) -> dict[str, object]:
     return {"ok": True, "state": info.state, "sessionId": info.session_id}
 
 
-@app.post("/api/auth/vault/fill")
+@app.post("/api/auth/vault/fill", dependencies=[Depends(require_personal_access)])
 async def vault_fill(payload: VaultFillRequest) -> dict[str, object]:
-    """Never return raw credentials to caller/LLM — perform exact-origin check & return status only."""
-    try:
-        # In live deployment, decrypted secret is injected directly via local CDP outside model context.
-        _ = auth_vault.release_for_origin(payload.alias, payload.active_url)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return {"ok": True, "alias": payload.alias, "status": "injected_via_cdp_outside_llm_context"}
+    """Fail closed until a real out-of-process credential injection path exists."""
+    raise HTTPException(status_code=501, detail="Credential autofill is not implemented")
 
 
-@app.post("/api/gate/resolve")
+@app.post("/api/gate/resolve", dependencies=[Depends(require_personal_access)])
 async def gate_resolve(payload: GateResolveRequest) -> dict[str, object]:
     try:
         resolved = reviewing_gate.resolve_physical(
@@ -192,7 +211,16 @@ async def gate_resolve(payload: GateResolveRequest) -> dict[str, object]:
 
 @app.websocket("/ws/control")
 async def control_socket(ws: WebSocket) -> None:
-    await ws.accept()
+    if _live_credentials_configured():
+        protocols = [p.strip() for p in ws.headers.get("sec-websocket-protocol", "").split(",")]
+        token = next((p.removeprefix("token.") for p in protocols if p.startswith("token.")), "")
+        if not settings.personal_access_token or not secrets.compare_digest(token, settings.personal_access_token):
+            await ws.close(code=1008)
+            return
+        if not settings.provider_activation_verified:
+            await ws.close(code=1013)
+            return
+    await ws.accept(subprotocol="skydive" if "skydive" in ws.headers.get("sec-websocket-protocol", "") else None)
     active_nonces: dict[str, str] = {}
     # Fresh per-WebSocket-session breaker so one tripped session never locks out future sessions
     session_breaker = RunCircuitBreaker(
@@ -204,9 +232,9 @@ async def control_socket(ws: WebSocket) -> None:
         {
             "type": "status",
             "sandboxState": "running" if settings.e2b_api_key else "demo",
-            "activeLayer": "layer1_cdp",
+            "activeLayer": "layer3_vision",
             "message": "Connected to Cloud Skydive SG Orchestrator",
-            "rttMs": 2,
+            "rttMs": 0,
         }
     )
     try:
@@ -218,6 +246,10 @@ async def control_socket(ws: WebSocket) -> None:
                 ping_sid = msg.get("sessionId")
                 if isinstance(ping_sid, str) and ping_sid:
                     sandbox_manager.heartbeat(ping_sid)
+                    current = sandbox_manager._sessions.get(ping_sid)
+                    if current and current.state == "paused":
+                        await ws.send_json({"type":"status", "sandboxState":"paused", "activeLayer":"layer3_vision",
+                                            "message":"Desktop paused. Resume to continue.", "rttMs":0})
                 await ws.send_json({"type": "pong", "ts": msg.get("ts", int(time.time() * 1000))})
                 continue
 
@@ -272,6 +304,12 @@ async def control_socket(ws: WebSocket) -> None:
                 session_id = msg.get("sessionId")
                 if isinstance(session_id, str) and session_id:
                     sandbox_manager.heartbeat(session_id)
+                if settings.e2b_api_key:
+                    active = sandbox_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+                    if not active or active.state != "running":
+                        await ws.send_json({"type":"status", "sandboxState":"paused", "activeLayer":"layer3_vision",
+                                            "message":"Start or resume the desktop first.", "rttMs":0})
+                        continue
 
                 t0_res = sanitize_untrusted_text(raw_text)
                 if t0_res.flags:
@@ -291,6 +329,21 @@ async def control_socket(ws: WebSocket) -> None:
 
                 instant = parse_instant_command(t0_res.sanitized_text)
                 if instant.matched:
+                    if instant.command == "stop":
+                        aborted_count = reviewing_gate.abort_all()
+                        await ws.send_json({"type": "abort_ack", "latencyMs": 0, "reason": "stop_command", "abortedGates": aborted_count})
+                        continue
+                    if instant.command == "pause":
+                        paused = sandbox_manager.pause(session_id) if isinstance(session_id, str) else None
+                        await ws.send_json({"type": "status", "sandboxState": "paused" if paused else "demo", "activeLayer": "layer1_cdp", "message": "Desktop paused" if paused else "No active desktop to pause", "rttMs": 0})
+                        continue
+                    sandbox_info = sandbox_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+                    executed = bool(
+                        sandbox_info
+                        and sandbox_info.state == "running"
+                        and instant.desktop_shortcut
+                        and task_executor.execute_shortcut(sandbox_info.sandbox_id, instant.desktop_shortcut)
+                    )
                     await ws.send_json(
                         {
                             "type": "hud_event",
@@ -299,8 +352,8 @@ async def control_socket(ws: WebSocket) -> None:
                                 "type": "note",
                                 "x": 40,
                                 "y": 40,
-                                "text": f"Fast-Path: {instant.command} ({instant.decision_latency_ms:.2f} ms)",
-                                "color": "#22d3ee",
+                                "text": f"Executed {instant.command}" if executed else f"Could not execute {instant.command}",
+                                "color": "#22d3ee" if executed else "#ef4444",
                                 "ttl_ms": 3500,
                             },
                         }
@@ -356,6 +409,7 @@ async def control_socket(ws: WebSocket) -> None:
                         sandbox_id=sandbox_info.sandbox_id if sandbox_info else None,
                         active_layer=plan.layer,
                         preferred_model=plan.model,
+                        still_active=lambda: sandbox_info is not None and sandbox_info.state == "running",
                     )
                     if exec_res.blocked:
                         await ws.send_json(
@@ -376,7 +430,7 @@ async def control_socket(ws: WebSocket) -> None:
                     status_tag = (
                         f"Executed ({exec_res.planned.action})"
                         if exec_res.executed
-                        else plan.hud_label
+                        else (exec_res.planned.reason if exec_res.planned.action == "noop" else "Desktop action failed")
                     )
                     await ws.send_json(
                         {
@@ -395,3 +449,4 @@ async def control_socket(ws: WebSocket) -> None:
                     )
     except WebSocketDisconnect:
         return
+

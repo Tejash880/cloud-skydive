@@ -57,12 +57,12 @@ class EphemeralTokenMinter:
         if mode == "ptt_lean":
             return EphemeralSessionToken(
                 provider="ptt_local",
-                model="gpt-transcribe",
+                model="text-control",
                 token=None,
                 interaction_id=None,
                 standby_idle_seconds=0,
                 video_enabled=False,
-                demo_mode=not bool(self.settings.openai_api_key),
+                demo_mode=not bool(self.settings.e2b_api_key),
             )
 
         if mode == "gemini_live_1":
@@ -73,31 +73,34 @@ class EphemeralTokenMinter:
                     token=None,
                     interaction_id=None,
                     standby_idle_seconds=30,
-                    video_enabled=True,
+                    video_enabled=False,
                     demo_mode=True,
                     warning="GOOGLE_API_KEY unset — demo token mode.",
                 )
             async with httpx.AsyncClient(timeout=8.0) as client:
                 inter = await client.post(
                     "https://generativelanguage.googleapis.com/v1beta/interactions",
-                    params={"key": self.settings.google_api_key},
+                    headers={"x-goog-api-key": self.settings.google_api_key},
                     json={"model": self.settings.gemini_live_model, "store": False},
                 )
                 inter.raise_for_status()
                 interaction_id = inter.json()["id"]
                 tok = await client.post(
                     f"https://generativelanguage.googleapis.com/v1beta/interactions/{interaction_id}/auth_tokens",
-                    params={"key": self.settings.google_api_key},
+                    headers={"x-goog-api-key": self.settings.google_api_key},
                     json={},
                 )
                 tok.raise_for_status()
+                auth_token = tok.json().get("auth_token")
+                if not auth_token:
+                    raise ValueError("Gemini did not return an auth_token")
                 return EphemeralSessionToken(
                     provider="google_gemini_live_1",
                     model=self.settings.gemini_live_model,
-                    token=tok.json().get("token"),
+                    token=auth_token,
                     interaction_id=interaction_id,
                     standby_idle_seconds=30,
-                    video_enabled=True,
+                    video_enabled=False,
                     demo_mode=False,
                 )
 
@@ -136,3 +139,4 @@ class EphemeralTokenMinter:
                 video_enabled=video_enabled,
                 demo_mode=False,
             )
+
