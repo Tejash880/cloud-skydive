@@ -53,3 +53,11 @@ def test_live_credentials_require_personal_access(monkeypatch) -> None:
         headers={"Authorization": "Bearer test-secret"},
     ).status_code == 503
 
+    monkeypatch.setattr(
+        main_module,
+        "settings",
+        replace(main_module.settings, provider_activation_verified=True),
+    )
+    with client.websocket_connect("/ws/control", subprotocols=["skydive", "token.test-secret"]) as ws:
+        assert ws.receive_json()["type"] == "status"
+
