@@ -83,8 +83,8 @@ export function VoiceControlBar({
       </div>
       {mode === "gemini_live_1" && <div className="w-full min-w-0 space-y-1 text-xs text-slate-300">
         <p role="status">{voice.connecting ? "Connecting to Gemini Live…" : voice.connected ?
-          (voice.testing ? "Voice test · Microphone off" : "Listening · Say stop to end a task") +
-          (voice.heardAudio ? " · Reply audio received" : "") :
+          (voice.testing ? "Voice test · Microphone off · " : "Listening · Say stop to end a task · ") +
+          voice.activity + (voice.heardAudio ? " · Reply audio received" : "") :
           "Start a desktop first. Speak to Gemini or ask it to operate the desktop."}</p>
         <p className="text-slate-400">Audio goes to Google. Desktop requests may trigger multiple actions. Keep private information off screen.</p>
         {voice.testing && voice.connected && <div className="space-y-2 pt-2">

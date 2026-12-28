@@ -9,7 +9,7 @@ Personal browser-based cloud desktop prototype. The frontend runs on Vercel Hobb
 
 - An explicit **Start session** action provisions an E2B desktop only after the account and personal-token checks pass.
 - The interactive desktop streams directly to the browser. Multi-step tasks use fresh screenshots, action history, visible progress, a 25-step ceiling and a four-minute deadline. The planner stops on reported completion, repeated actions, quota errors, or sensitive requests. Switch off multi-step mode for individual text actions.
-- Select Gemini Live 1 after starting a desktop. Choose Start microphone for two-way conversation or Test with audio file for a short, non-private sample. Only explicit desktop tool requests run the agent. A new temporary token is issued on connection. Say “stop” or use STOP to interrupt. Pause closes the media connection.
+- Live audio streams directly over the Gemini Live WebSocket with a short-lived token. Select Gemini Live 1 after starting a desktop. Choose Start microphone for two-way conversation or Test voice for a short, non-private sample. Only explicit desktop tool requests run the agent. A new temporary token is issued on connection. Say “stop” or use STOP to interrupt. Pause closes the media connection.
 - Pause on timeout, browser unload pause, and an orphan sweeper limit idle E2B compute usage. A failed stream setup pauses the VM.
 - HTTP and WebSocket control require a personal access token whenever provider keys are configured. `PROVIDER_ACTIVATION_VERIFIED` stays false until the vendor billing state has been checked.
 

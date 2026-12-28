@@ -17,7 +17,7 @@ import { VoiceControlBar } from "@/components/VoiceControlBar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { SafetyTelemetryPanel } from "@/components/SafetyTelemetryPanel";
 
-import { useWebRtcSession, type TaskReply } from "@/hooks/useWebRtcSession";
+import { useLiveVoice, type TaskReply } from "@/hooks/useWebRtcSession";
 import { useSessionLifecycle } from "@/hooks/useSessionLifecycle";
 
 const INSTANT_WORDS = new Set([
@@ -110,7 +110,7 @@ export default function CloudSkydivePage() {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:"abort",reason:"voice_barge_in"}));
     finishRun("Task stopped.");
   },[finishRun]);
-  const voice = useWebRtcSession(mode, accessToken, sessionId, launch, stopTask);
+  const voice = useLiveVoice(mode, accessToken, sessionId, launch, stopTask);
   const handleHidden = useCallback(() => {
     finishRun("Desktop paused.");
     voice.stopMic();
@@ -135,7 +135,7 @@ export default function CloudSkydivePage() {
     async (targetMode: SessionMode, existingSessionId?: string | null, signal?: AbortSignal) => {
       if (starting) return;
       setStarting(true);
-      setLastCommandNote("Connecting to the cloud desktop…");
+      setLastCommandNote("Connecting to the desktop. The free service may need a minute to wake up…");
       try {
         const res = await fetch("/api/session/start", {
           method: "POST",
@@ -169,6 +169,14 @@ export default function CloudSkydivePage() {
         setNovncUrl(data.sandbox?.novncUrl ?? null);
         setSteps([]);
         setSandboxPaused(data.sandbox?.state === "paused");
+        if (document.hidden && data.sessionId) {
+          handleHidden();
+          await fetch("/api/session/pause", {
+            method:"POST", headers:{"Content-Type":"application/json", Authorization:"Bearer "+accessToken},
+            body:JSON.stringify({sessionId:data.sessionId}), keepalive:true
+          });
+          return;
+        }
         setLastCommandNote(data.sandbox?.novncUrl
           ? `Live E2B desktop connected (${data.sandbox.sandboxId})`
           : `No live desktop available (${data.sandbox?.state ?? "unknown"}).`);
@@ -180,7 +188,7 @@ export default function CloudSkydivePage() {
         setStarting(false);
       }
     },
-    [accessToken, starting]
+    [accessToken, starting, handleHidden]
   );
 
   // Connect live WebSocket with 30s ping heartbeat
