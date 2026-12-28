@@ -120,7 +120,7 @@ export function useWebRtcSession(
       remoteAudio.autoplay = true;
       remoteAudioRef.current = remoteAudio;
       peer.ontrack = (event) => {
-        remoteAudio.srcObject = event.streams[0];
+        remoteAudio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
         void remoteAudio.play().catch(() => undefined);
       };
 

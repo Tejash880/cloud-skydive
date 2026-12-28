@@ -7,7 +7,7 @@ This deployment is for one person. The public Vercel page does not start an E2B 
 1. Keep Render on the `free` plan and Vercel on Hobby. Do not enable paid upgrades.
 2. In E2B, stay on Hobby and **do not add a payment method**. E2B's $100 credit is one-time; without a payment method the workspace is blocked after credits run out. Review the project's Limits and Usage pages before each extended session.
 3. In Google AI Studio, use a project showing the **Free tier** for the chosen Gemini models. Do not link Cloud Billing or enable paid tier. Check the project's model quotas.
-4. Generate a long random personal access token. Put it only in Render as `PERSONAL_ACCESS_TOKEN`. Never put it in a GitHub file or a `NEXT_PUBLIC_` variable. Enter it in the browser when starting a session.
+4. Generate a 64-character random hex personal access token. Put it only in Render as `PERSONAL_ACCESS_TOKEN`. Never put it in a GitHub file or a `NEXT_PUBLIC_` variable. Enter it in the browser when starting a session.
 5. Do not set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` on this $0 deployment. The live API only permits `ptt_lean` (text control) and `gemini_live_1`.
 
 ## Build and deploy
