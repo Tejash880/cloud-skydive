@@ -157,7 +157,7 @@ export function useLiveVoice(
           stream.getAudioTracks().forEach(t=>{t.onended=()=>fail("Microphone disconnected.");});
           patch({micActive:true});
         }
-        const res=await fetch("/api/session/voice",{
+        const res=await fetch(sessionId==="windows-test"?"/api/windows/voice":"/api/session/voice",{
           method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+accessToken},
           body:JSON.stringify({sessionId}),signal:s.abort.signal,cache:"no-store"
         });

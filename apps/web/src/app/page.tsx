@@ -536,6 +536,7 @@ export default function CloudSkydivePage() {
       </header>
 
       <section className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-[#0d1324] px-5 py-3">
+        <a href="/my-computer" className="rounded-lg border border-cyan-700 px-3 py-2 text-sm text-cyan-200">My Computer · Windows</a>
         <label htmlFor="personal-access-token" className="text-sm text-slate-200">Personal access token</label>
         <input
           id="personal-access-token"
