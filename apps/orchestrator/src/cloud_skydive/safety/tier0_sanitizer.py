@@ -129,6 +129,8 @@ def is_domain_allowed(
     if parsed.scheme not in ("http", "https"):
         return False, f"disallowed_scheme:{parsed.scheme}"
 
+    if parsed.username is not None or "\\" in url or any(c.isspace() for c in url):
+        return False, "invalid_url"
     host = (parsed.hostname or "").lower().rstrip(".")
     if not host:
         return False, "missing_host"
@@ -145,3 +147,4 @@ def is_domain_allowed(
             return True, f"allowed:{allowed_norm}"
 
     return False, f"domain_not_in_allowlist:{host}"
+

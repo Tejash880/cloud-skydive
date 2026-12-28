@@ -11,7 +11,7 @@ interface CommandPaletteProps {
 const QUICK_CHIPS = [
   { label: "scroll down", note: "Shortcut" },
   { label: "next tab", note: "Shortcut" },
-  { label: "Open https://github.com", note: "Gemini" },
+  { label: "Open https://github.com", note: "Direct" },
   { label: "refresh", note: "Shortcut" },
   { label: "Send email", note: "Gate" },
 ];

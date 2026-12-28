@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import asyncio
 from unittest.mock import MagicMock
 import sys
 import time
@@ -6,6 +7,28 @@ import time
 from cloud_skydive.config import Settings
 from cloud_skydive.sandbox.e2b_manager import E2BSandboxManager
 from cloud_skydive.control.executor import LiveTaskExecutor
+
+
+def test_explicit_url_without_ai(monkeypatch):
+    sdk = MagicMock()
+    monkeypatch.setitem(sys.modules, "e2b_desktop", SimpleNamespace(Sandbox=sdk))
+    executor = LiveTaskExecutor(Settings(
+        e2b_api_key="fake", google_api_key="fake", e2b_template="desktop",
+        allowed_domains=("github.com",),
+    ))
+    def invoke(url):
+        return asyncio.run(executor.plan_and_execute(goal=f"Open {url}", sandbox_id="vm"))
+    for url in ("https://example.org", "https://user@github.com", "https://localhost"):
+        assert invoke(url).blocked
+    sdk.connect.assert_not_called()
+    url = "https://github.com/search?q=cloud&type=repositories"
+    result = invoke(url)
+    assert result.executed and result.planned.url == url
+    desktop = sdk.connect.return_value
+    desktop.screenshot.assert_not_called()
+    desktop.commands.run.assert_called_once_with(
+        f"xdg-open '{url}'", background=True, timeout=15,
+    )
 
 
 def test_personal_timeout_and_resume(monkeypatch):

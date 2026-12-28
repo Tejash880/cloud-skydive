@@ -258,7 +258,16 @@ class LiveTaskExecutor:
         provider = "demo_fallback"
         planned: PlannedAction
         try:
-            if self.settings.google_api_key:
+            direct = re.fullmatch(
+                r"(?:(?:open|visit|go to|navigate to)\s+)?(https?://\S+)",
+                goal.strip(), re.IGNORECASE,
+            )
+            if direct:
+                # Explicit URLs need no screenshot or inference. Keep the same
+                # domain checks and pause guard as model-planned navigation.
+                provider = "direct"
+                planned = PlannedAction(action="navigate", url=direct.group(1))
+            elif self.settings.google_api_key:
                 provider = f"gemini:{self.settings.gemini_fallback_model}"
                 screenshot = (
                     self._capture_screen(sandbox_id)
@@ -293,13 +302,14 @@ class LiveTaskExecutor:
                 allow_localhost=False,
             )
             if not allowed:
+                target = "[invalid URL]" if reason == "invalid_url" else re.split(r"[?#]", planned.url)[0]
                 return ExecutionResult(
                     planned=planned,
                     provider=provider,
                     mode="blocked",
                     executed=False,
                     blocked=True,
-                    block_reason=f"Blocked disallowed navigation '{planned.url}' ({reason})",
+                    block_reason=f"Blocked disallowed navigation '{target}' ({reason})",
                 )
 
         # 3. Dispatch to live E2B sandbox Unix socket when configured with a live microVM
