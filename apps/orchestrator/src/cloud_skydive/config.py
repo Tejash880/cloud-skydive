@@ -21,7 +21,8 @@ class Settings:
 
     # E2B Desktop AP-Southeast-1 lifecycle (override 5m kill default with pause)
     e2b_api_key: str = field(default_factory=lambda: os.getenv("E2B_API_KEY", ""))
-    e2b_template: str = field(default_factory=lambda: os.getenv("E2B_TEMPLATE", "personal-skydive-2vcpu-4gb"))
+    e2b_region: str = field(default_factory=lambda: os.getenv("E2B_REGION", "us-east-1"))
+    e2b_template: str = field(default_factory=lambda: os.getenv("E2B_TEMPLATE", "desktop"))
     e2b_timeout_seconds: int = field(default_factory=lambda: int(os.getenv("E2B_SANDBOX_TIMEOUT_SECONDS", "300")))
     e2b_paused_retention_seconds: int = field(
         default_factory=lambda: int(os.getenv("E2B_PAUSED_RETENTION_SECONDS", str(14 * 24 * 60 * 60)))

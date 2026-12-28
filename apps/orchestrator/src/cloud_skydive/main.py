@@ -128,6 +128,7 @@ class GateResolveRequest(BaseModel):
 async def health() -> dict[str, object]:
     return {
         "ok": True,
+        "access": "personal-v1",
         "service": "cloud-skydive-orchestrator",
         "region": settings.region,
         "sandbox_resolution": f"{settings.sandbox_width}x{settings.sandbox_height}",
@@ -146,8 +147,14 @@ async def session_start(payload: SessionStartRequest, response: Response) -> dic
     if payload.mode not in {"ptt_lean", "gemini_live_1"}:
         raise HTTPException(status_code=400, detail="This $0 deployment only supports text control and Gemini Live")
     session_id = payload.session_id or f"sess_{uuid.uuid4().hex[:12]}"
-    ephemeral = await token_minter.mint(payload.mode)
-    sandbox = sandbox_manager.start_or_resume(session_id)
+    try:
+        ephemeral = await token_minter.mint(payload.mode)
+    except Exception as exc:
+        raise HTTPException(502, "Voice setup failed. Try text control.") from exc
+    try:
+        sandbox = sandbox_manager.start_or_resume(session_id)
+    except Exception as exc:
+        raise HTTPException(502, f"Desktop unavailable ({type(exc).__name__})") from exc
     return {
         "sessionId": session_id,
         "sandbox": {
@@ -225,9 +232,9 @@ async def control_socket(ws: WebSocket) -> None:
         {
             "type": "status",
             "sandboxState": "running" if settings.e2b_api_key else "demo",
-            "activeLayer": "layer1_cdp",
+            "activeLayer": "layer3_vision",
             "message": "Connected to Cloud Skydive SG Orchestrator",
-            "rttMs": 2,
+            "rttMs": 0,
         }
     )
     try:
@@ -239,6 +246,10 @@ async def control_socket(ws: WebSocket) -> None:
                 ping_sid = msg.get("sessionId")
                 if isinstance(ping_sid, str) and ping_sid:
                     sandbox_manager.heartbeat(ping_sid)
+                    current = sandbox_manager._sessions.get(ping_sid)
+                    if current and current.state == "paused":
+                        await ws.send_json({"type":"status", "sandboxState":"paused", "activeLayer":"layer3_vision",
+                                            "message":"Desktop paused. Resume to continue.", "rttMs":0})
                 await ws.send_json({"type": "pong", "ts": msg.get("ts", int(time.time() * 1000))})
                 continue
 
@@ -293,6 +304,12 @@ async def control_socket(ws: WebSocket) -> None:
                 session_id = msg.get("sessionId")
                 if isinstance(session_id, str) and session_id:
                     sandbox_manager.heartbeat(session_id)
+                if settings.e2b_api_key:
+                    active = sandbox_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+                    if not active or active.state != "running":
+                        await ws.send_json({"type":"status", "sandboxState":"paused", "activeLayer":"layer3_vision",
+                                            "message":"Start or resume the desktop first.", "rttMs":0})
+                        continue
 
                 t0_res = sanitize_untrusted_text(raw_text)
                 if t0_res.flags:
@@ -392,6 +409,7 @@ async def control_socket(ws: WebSocket) -> None:
                         sandbox_id=sandbox_info.sandbox_id if sandbox_info else None,
                         active_layer=plan.layer,
                         preferred_model=plan.model,
+                        still_active=lambda: sandbox_info is not None and sandbox_info.state == "running",
                     )
                     if exec_res.blocked:
                         await ws.send_json(
@@ -412,7 +430,7 @@ async def control_socket(ws: WebSocket) -> None:
                     status_tag = (
                         f"Executed ({exec_res.planned.action})"
                         if exec_res.executed
-                        else plan.hud_label
+                        else (exec_res.planned.reason if exec_res.planned.action == "noop" else "Desktop action failed")
                     )
                     await ws.send_json(
                         {

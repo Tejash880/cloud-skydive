@@ -15,7 +15,7 @@ import { DesktopViewport } from "@/components/DesktopViewport";
 import { VoiceControlBar } from "@/components/VoiceControlBar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { SafetyTelemetryPanel } from "@/components/SafetyTelemetryPanel";
-import { CostCalculatorDrawer } from "@/components/CostCalculatorDrawer";
+
 import { useWebRtcSession, type LiveVoiceSession } from "@/hooks/useWebRtcSession";
 import { useSessionLifecycle } from "@/hooks/useSessionLifecycle";
 
@@ -50,15 +50,16 @@ export default function CloudSkydivePage() {
   const [mode, setMode] = useState<SessionMode>("ptt_lean");
   const [sandboxPaused, setSandboxPaused] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
   const [accessToken, setAccessToken] = useState("");
   const [voiceSession, setVoiceSession] = useState<LiveVoiceSession | null>(null);
   const [sandboxId, setSandboxId] = useState<string>("not started");
-  const [sandboxRegion, setSandboxRegion] = useState<string>("ap-southeast-1");
+  const [sandboxRegion, setSandboxRegion] = useState<string>("us-east-1");
   const [novncUrl, setNovncUrl] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeLayerLabel, setActiveLayerLabel] = useState("Layer 1 · Direct CDP");
   const [lastCommandNote, setLastCommandNote] = useState(
-    "Enter your personal access token, then start a session."
+    "Enter the personal token from Render to start your desktop."
   );
   const [shapes, setShapes] = useState<HudShape[]>([]);
   const [pendingGate, setPendingGate] = useState<ReviewingGateRequest | null>(null);
@@ -79,7 +80,12 @@ export default function CloudSkydivePage() {
   const wsRef = useRef<WebSocket | null>(null);
   const voiceCommandRef = useRef<(text: string) => void>(() => undefined);
   const voice = useWebRtcSession(mode, voiceSession, (text) => voiceCommandRef.current(text));
-  useSessionLifecycle(sessionId, Boolean(sessionId), accessToken);
+  const handleHidden = useCallback(() => {
+    voice.stopMic();
+    setSandboxPaused(true);
+    setLastCommandNote("Pause requested. Resume to reconnect.");
+  }, [voice.stopMic]);
+  useSessionLifecycle(sessionId, Boolean(sessionId) && !sandboxPaused, accessToken, handleHidden);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -95,6 +101,9 @@ export default function CloudSkydivePage() {
   // A session starts only after an explicit user action. Page views never provision E2B.
   const startOrResumeSession = useCallback(
     async (targetMode: SessionMode, existingSessionId?: string | null, signal?: AbortSignal) => {
+      if (starting) return;
+      setStarting(true);
+      setLastCommandNote("Connecting to the cloud desktop…");
       try {
         const res = await fetch("/api/session/start", {
           method: "POST",
@@ -135,15 +144,17 @@ export default function CloudSkydivePage() {
         if ((err as { name?: string })?.name === "AbortError") return;
         setSandboxId("offline");
         setLastCommandNote("Backend unreachable. No session was started.");
+      } finally {
+        setStarting(false);
       }
     },
-    [accessToken]
+    [accessToken, starting]
   );
 
   // Connect live WebSocket with 30s ping heartbeat
   useEffect(() => {
     const wsUrl = process.env.NEXT_PUBLIC_ORCHESTRATOR_WS_URL;
-    if (!wsUrl || !sessionId) {
+    if (!wsUrl || !sessionId || sandboxPaused) {
       setWsConnected(false);
       return;
     }
@@ -193,7 +204,7 @@ export default function CloudSkydivePage() {
             return;
           }
           if (frame.type === "status") {
-            setSandboxPaused(frame.sandboxState === "paused");
+            if (frame.sandboxState === "paused") handleHidden();
             setActiveLayerLabel(
               frame.activeLayer === "layer1_cdp"
                 ? "Layer 1 · Direct CDP"
@@ -281,7 +292,7 @@ export default function CloudSkydivePage() {
 
         ws.onclose = () => {
           setWsConnected(false);
-          wsRef.current = null;
+          if (wsRef.current === ws) wsRef.current = null;
           if (pingTimer) {
             clearInterval(pingTimer);
             pingTimer = null;
@@ -306,7 +317,7 @@ export default function CloudSkydivePage() {
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [pushSafetyEvent, accessToken, sessionId]);
+  }, [pushSafetyEvent, accessToken, sessionId, sandboxPaused, handleHidden]);
 
   const handleAbort = useCallback(
     (source: "double_esc" | "stop_button" | "voice_barge_in" = "stop_button") => {
@@ -405,11 +416,11 @@ export default function CloudSkydivePage() {
   const handleTogglePause = useCallback(async () => {
     if (sandboxPaused) {
       await startOrResumeSession(mode, sessionIdRef.current);
-      setSandboxPaused(false);
       return;
     }
 
     const activeId = sessionIdRef.current;
+    if (!activeId) return;
     voice.stopMic();
     try {
       const res = await fetch("/api/session/pause", {
@@ -421,7 +432,7 @@ export default function CloudSkydivePage() {
         body: JSON.stringify({ sessionId: activeId }),
         cache: "no-store",
       });
-      if (!res.ok) throw new Error(`Pause failed (${res.status})`);
+      if (!res.ok || (await res.json()).state !== "paused") throw new Error(`Pause failed (${res.status})`);
     } catch {
       setLastCommandNote("Pause could not be confirmed. The desktop will auto-pause at its timeout.");
       return;
@@ -441,7 +452,7 @@ export default function CloudSkydivePage() {
           <div>
             <h1 className="text-base font-bold tracking-tight text-white">Cloud Skydive</h1>
             <p className="text-[11px] text-slate-400">
-              Zero-Local-Workload · Hyderabad → Singapore (~47 ms RTT) · E2B 2 vCPU / 4 GiB
+              Personal cloud desktop · Singapore orchestrator · E2B {sandboxRegion}
             </p>
           </div>
         </div>
@@ -470,6 +481,7 @@ export default function CloudSkydivePage() {
           id="personal-access-token"
           type="password"
           autoComplete="off"
+          readOnly={Boolean(sessionId) || starting}
           value={accessToken}
           onChange={(event) => setAccessToken(event.target.value)}
           placeholder="Enter the token configured on Render"
@@ -477,11 +489,11 @@ export default function CloudSkydivePage() {
         />
         <button
           type="button"
-          disabled={!accessToken}
+          disabled={!accessToken || starting}
           onClick={() => void startOrResumeSession(mode, sessionIdRef.current)}
           className="rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
         >
-          {sessionId ? "Reconnect session" : "Start session"}
+          {starting ? "Connecting…" : sessionId ? "Reconnect session" : "Start session"}
         </button>
       </section>
 
@@ -489,7 +501,7 @@ export default function CloudSkydivePage() {
       <div className="grid flex-1 grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
         <section className="flex flex-col gap-3">
           <DesktopViewport
-            novncUrl={novncUrl}
+            novncUrl={sandboxPaused ? null : novncUrl}
             sandboxId={sandboxId}
             region={sandboxRegion}
             shapes={shapes}
@@ -507,12 +519,17 @@ export default function CloudSkydivePage() {
             onTogglePause={() => void handleTogglePause()}
             onAbort={() => handleAbort("stop_button")}
           />
-          <CommandPalette onDispatch={handleDispatch} />
+          {novncUrl && !sandboxPaused && <p role="status" className="text-sm text-slate-300">{lastCommandNote}</p>}
+          <CommandPalette disabled={!wsConnected || !novncUrl || sandboxPaused} onDispatch={handleDispatch} />
         </section>
 
         <aside className="flex flex-col gap-4">
           <SafetyTelemetryPanel events={safetyEvents} budget={budget} />
-          <CostCalculatorDrawer />
+          <section className="rounded-xl border border-slate-800 p-4 text-sm text-slate-300">
+            <h2 className="mb-2 font-semibold text-white">Personal session</h2>
+            <p>Desktop time uses E2B credit. Sessions pause after 15 minutes or when this tab is hidden.</p>
+            <p className="mt-2">AI commands send the current desktop screenshot to Gemini. Use the desktop directly for private information.</p>
+          </section>
         </aside>
       </div>
     </main>

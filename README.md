@@ -32,7 +32,7 @@ python -m pip install -e '.[dev]'
 python -m pytest -q
 ```
 
-The GitHub Actions **Verify Cloud Skydive** workflow runs these checks on Linux. The optional E2B template build runs only when manually dispatched from `main` with an E2B repository secret.
+The GitHub Actions **Verify Cloud Skydive** workflow runs these checks on Linux. The default E2B desktop needs no build. The optional custom template build runs only when manually dispatched from `main` with an E2B repository secret.
 
 ## Limits
 

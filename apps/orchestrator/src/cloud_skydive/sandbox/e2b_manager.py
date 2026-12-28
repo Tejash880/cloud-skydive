@@ -1,11 +1,4 @@
-"""E2B Desktop AP-Southeast-1 (2 vCPU / 4 GiB) lifecycle & cost-leak guards.
-
-Implements:
-- Explicit lifecycle={"on_timeout": "pause", "paused_retention": 14 * 86400}
-- require_auth=True browser-direct noVNC viewer stream (0 bytes media egress via PaaS)
-- Scheduled minute-55 pause/resume rollover (~17s) to bypass Hobby 1h cap ($6.62 vs $156.62)
-- 15-minute orphan sweeper pausing any microVM lacking a recent browser heartbeat
-"""
+"""A single personal E2B Desktop with authenticated noVNC and bounded leases."""
 
 from __future__ import annotations
 
@@ -41,6 +34,10 @@ class E2BSandboxManager:
     def build_create_kwargs(self) -> dict[str, object]:
         return {
             "template": self.settings.e2b_template,
+            # noVNC cannot send custom ingress headers. Authenticate VNC itself
+            # and keep loopback-only services inaccessible from the internet.
+            "network": {"allow_public_traffic": True, "expose_localhost_ports": False},
+            "metadata": {"app": "cloud-skydive"},
             "resolution": (self.settings.sandbox_width, self.settings.sandbox_height),
             "timeout": self.settings.e2b_timeout_seconds,
             "lifecycle": {
@@ -51,12 +48,18 @@ class E2BSandboxManager:
 
     def start_or_resume(self, session_id: str) -> SandboxSessionInfo:
         now = time.time()
+        # A personal workspace must never run two desktop instances by accident.
+        for other_id, other in self._sessions.items():
+            if other_id != session_id and other.state == "running":
+                self.pause(other_id)
         existing = self._sessions.get(session_id)
         if existing is not None:
-            if existing.state == "paused" and self.settings.e2b_api_key and not existing.sandbox_id.startswith("demo-"):
+            if self.settings.e2b_api_key and not existing.sandbox_id.startswith("demo-"):
                 from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
-                Sandbox.connect(existing.sandbox_id)
+                Sandbox.connect(existing.sandbox_id, timeout=self.settings.e2b_timeout_seconds)
+                existing.started_at = now
+                existing.last_timeout_refresh_at = now
             existing.state = "running" if self.settings.e2b_api_key else "demo"
             existing.last_heartbeat_at = now
             return existing
@@ -79,15 +82,13 @@ class E2BSandboxManager:
         # Live E2B Desktop creation using the exact pause-on-timeout blueprint contract
         from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
-        # A personal workspace must never run two desktop instances by accident.
-        for other_id, other in self._sessions.items():
-            if other_id != session_id and other.state == "running":
-                self.pause(other_id)
         desktop = Sandbox.create(**self.build_create_kwargs())
         try:
             desktop.stream.start(require_auth=True)
             auth_key = desktop.stream.get_auth_key()
-            novnc_url = desktop.stream.get_url(auth_key=auth_key, view_only=False)
+            if not auth_key:
+                raise RuntimeError("Missing desktop password")
+            novnc_url = desktop.stream.get_url(view_only=False) + "#password=" + auth_key
         except Exception:
             # A failed stream setup must not leave an untracked billable VM running.
             desktop.pause()
@@ -95,7 +96,7 @@ class E2BSandboxManager:
         info = SandboxSessionInfo(
             session_id=session_id,
             sandbox_id=desktop.sandbox_id,
-            region=self.settings.region,
+            region=self.settings.e2b_region,
             template=self.settings.e2b_template,
             state="running",
             novnc_url=novnc_url,
@@ -111,6 +112,9 @@ class E2BSandboxManager:
         if info is None:
             return
         now = time.time()
+        if info.state == "running" and now - info.started_at >= 15 * 60:
+            self.pause(session_id)
+            return
         info.last_heartbeat_at = now
         if (
             info.state == "running"
@@ -120,7 +124,7 @@ class E2BSandboxManager:
             from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
             try:
-                Sandbox.connect(info.sandbox_id, timeout=self.settings.e2b_timeout_seconds)
+                Sandbox.set_timeout(info.sandbox_id, timeout=self.settings.e2b_timeout_seconds)
                 info.last_timeout_refresh_at = now
             except Exception as exc:
                 info.metadata["heartbeat_error"] = type(exc).__name__
@@ -132,8 +136,8 @@ class E2BSandboxManager:
         if self.settings.e2b_api_key and not info.sandbox_id.startswith("demo-"):
             from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
-            desktop = Sandbox.connect(info.sandbox_id)
-            desktop.pause()
+            if info.state != "paused":
+                Sandbox.pause(info.sandbox_id)
         info.state = "paused"
         return info
 

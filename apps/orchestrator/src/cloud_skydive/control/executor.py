@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -135,7 +136,7 @@ class LiveTaskExecutor:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.post(
                 url,
-                params={"key": self.settings.google_api_key},
+                headers={"x-goog-api-key": self.settings.google_api_key},
                 json={
                     "systemInstruction": {"parts": [{"text": _PLANNER_SYSTEM_PROMPT}]},
                     "contents": [
@@ -186,6 +187,26 @@ class LiveTaskExecutor:
     def _dispatch_to_e2b_daemon(self, sandbox_id: str, daemon_payload: dict[str, Any]) -> dict[str, Any]:
         from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
+        if self.settings.e2b_template == "desktop":
+            desktop = Sandbox.connect(sandbox_id, timeout=60)
+            op = daemon_payload["op"]
+            if op == "open_url":
+                # The SDK open() interpolates the URL in a shell command.
+                desktop.commands.run(shlex.join(["xdg-open", daemon_payload["url"]]),
+                                     background=True, timeout=15).disconnect()
+            elif op == "press_key":
+                key = daemon_payload["key"]
+                if not re.fullmatch(r"[A-Za-z0-9_+]{1,40}", key):
+                    return {"ok": False}
+                desktop.press(key)
+            elif op == "click":
+                desktop.left_click(x=daemon_payload["x"], y=daemon_payload["y"])
+            elif op == "type_text":
+                desktop.write(daemon_payload["text"], delay_in_ms=10)
+            else:
+                return {"ok": False}
+            return {"ok": True}
+
         encoded = base64.b64encode(json.dumps(daemon_payload).encode("utf-8")).decode("ascii")
         # Safe base64-decoded payload avoids any shell injection across command boundaries
         cmd = (
@@ -206,9 +227,9 @@ class LiveTaskExecutor:
         from e2b_desktop import Sandbox  # type: ignore[import-not-found]
 
         image = Sandbox.connect(sandbox_id).screenshot()
-        if not isinstance(image, bytes) or not image:
+        if not isinstance(image, (bytes, bytearray)) or not image:
             raise ValueError("E2B returned an empty screenshot")
-        return image
+        return bytes(image)
 
     def execute_shortcut(self, sandbox_id: str, shortcut: str) -> bool:
         """Dispatch a deterministic browser shortcut to the active E2B desktop."""
@@ -231,6 +252,7 @@ class LiveTaskExecutor:
         sandbox_id: str | None = None,
         active_layer: str = "layer1_cdp",
         preferred_model: str = "",
+        still_active=None,
     ) -> ExecutionResult:
         # 1. Plan structured action via Gemini or OpenAI (demo fallback when unset/unavailable)
         provider = "demo_fallback"
@@ -297,6 +319,8 @@ class LiveTaskExecutor:
             )
 
         try:
+            if still_active is not None and not still_active():
+                return ExecutionResult(planned, provider, "blocked", False, True, "Session paused")
             resp = self._dispatch_to_e2b_daemon(sandbox_id, daemon_payload)  # type: ignore[arg-type]
             return ExecutionResult(
                 planned=planned,

@@ -29,6 +29,7 @@ export function DesktopViewport({
     <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0b1020] shadow-2xl">
       {novncUrl ? (
         <iframe
+          referrerPolicy="no-referrer"
           src={novncUrl}
           title="Cloud Skydive E2B Desktop"
           className="h-full w-full border-0"
