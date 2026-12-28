@@ -11,7 +11,7 @@ interface VoiceControlBarProps {
   sandboxPaused: boolean;
   ready: boolean;
   onConnect: (test:boolean) => void;
-  onSample: (file: File) => void;
+  onSample: (file: File | string) => void;
   onStopVoice: () => void;
   onTogglePause: () => void;
   onAbort: () => void;
@@ -56,7 +56,7 @@ export function VoiceControlBar({
           </button>
           {!voice.connected && !voice.connecting && <button type="button" disabled={!ready}
             onClick={() => onConnect(true)} className="text-xs text-cyan-300 disabled:opacity-40">
-            Test with audio file
+            Test voice
           </button>}
         </>}
       </div>
@@ -83,15 +83,25 @@ export function VoiceControlBar({
       </div>
       {mode === "gemini_live_1" && <div className="w-full min-w-0 space-y-1 text-xs text-slate-300">
         <p role="status">{voice.connecting ? "Connecting to Gemini Live…" : voice.connected ?
-          (voice.testing ? "File test · Microphone off" : "Listening · Say stop to end a task") +
+          (voice.testing ? "Voice test · Microphone off" : "Listening · Say stop to end a task") +
           (voice.heardAudio ? " · Reply audio received" : "") :
           "Start a desktop first. Speak to Gemini or ask it to operate the desktop."}</p>
         <p className="text-slate-400">Audio goes to Google. Desktop requests may trigger multiple actions. Keep private information off screen.</p>
-        {voice.testing && voice.connected && <label className="block">Send audio to Gemini
+        {voice.testing && voice.connected && <div className="space-y-2 pt-2">
+          <p>Send a synthetic voice sample to Gemini. Wait for the reply before the next sample.</p>
+          <div className="flex flex-wrap gap-2">
+            {([
+              ["conversation","1 · Remember mango and add 3 + 4"],
+              ["followup","2 · Recall the word"],
+              ["command","3 · Open GitHub, scroll and read a heading"],
+            ] as const).map(([sample,label])=><button type="button" key={sample} onClick={()=>onSample(sample)}
+              className="rounded-md border border-slate-600 px-2 py-1.5 hover:border-cyan-400">{label}</button>)}
+          </div>
+          <label className="block">Or send an audio file to Gemini
           <input className="block w-full" type="file" accept="audio/*" onChange={e=>{
             const file=e.currentTarget.files?.[0]; if(file) onSample(file); e.currentTarget.value="";
           }}/>
-        </label>}
+        </label></div>}
         {voice.lastWarning && <p role="alert" className="text-amber-300">{voice.lastWarning}</p>}
         <div aria-live="polite" className="space-y-1 break-words">
           {voice.lines.map((line,i)=><p key={i}>{line}</p>)}

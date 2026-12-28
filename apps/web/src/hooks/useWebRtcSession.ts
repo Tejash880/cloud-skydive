@@ -60,13 +60,23 @@ export function useWebRtcSession(
     patch({connected:false, connecting:false, micActive:false, testing:false, lastWarning:warning});
   }, [patch]);
 
-  const playSample = useCallback(async (file: File) => {
+  const playSample = useCallback(async (file: File | string) => {
     const s = current.current;
     if (!s?.fixture || s.channel.readyState !== "open") return;
     try {
-      if (file.size > 2_000_000) throw Error();
       await s.context.resume();
-      const audio = await s.context.decodeAudioData(await file.arrayBuffer());
+      let bytes: ArrayBuffer;
+      if (typeof file === "string") {
+        if (!["conversation","followup","command"].includes(file)) throw Error();
+        const res = await fetch("/voice-test/" + file + ".txt", {signal:s.abort.signal});
+        if (!res.ok) throw Error();
+        const data = atob((await res.text()).trim());
+        bytes = Uint8Array.from(data, c=>c.charCodeAt(0)).buffer;
+      } else {
+        if (file.size > 2_000_000) throw Error();
+        bytes = await file.arrayBuffer();
+      }
+      const audio = await s.context.decodeAudioData(bytes);
       if (audio.duration > 30) throw Error();
       if (s !== current.current) return;
       const source = s.context.createBufferSource();
