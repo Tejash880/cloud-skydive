@@ -33,6 +33,13 @@ _CDATA_RE = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 # Defang Markdown image exfiltration (including protocol-relative //host URLs; EchoLeak CVE-2025-32711)
 _MD_IMAGE_EXFIL_RE = re.compile(r"!\[([^\]]*)\]\(((?:https?:)?//[^)\s]+)\)", re.IGNORECASE)
 
+# Defang raw HTML <img ... src="(https?:)?//..."> exfiltration tags
+_HTML_IMAGE_EXFIL_RE = re.compile(
+    r"<img\b[^>]*\bsrc\s*=\s*[\"']?\s*(?:https?:)?//[^\"'\s>]+[^>]*>",
+    re.IGNORECASE,
+)
+_HTML_ALT_ATTR_RE = re.compile(r"\balt\s*=\s*[\"']([^\"']*)[\"']", re.IGNORECASE)
+
 _DANGEROUS_SCHEMES = ("javascript:", "data:", "vbscript:", "file:")
 
 
@@ -70,6 +77,16 @@ def sanitize_untrusted_text(raw: str) -> SanitizationResult:
     text, defanged_images = _MD_IMAGE_EXFIL_RE.subn(_defang_img, text)
     if defanged_images:
         flags.append("markdown_image_exfil_defanged")
+
+    def _defang_html_img(match: re.Match[str]) -> str:
+        alt_match = _HTML_ALT_ATTR_RE.search(match.group(0))
+        alt = alt_match.group(1) if alt_match else "image"
+        return f"[BLOCKED_HTML_IMAGE:{alt}]"
+
+    text, defanged_html_images = _HTML_IMAGE_EXFIL_RE.subn(_defang_html_img, text)
+    if defanged_html_images:
+        defanged_images += defanged_html_images
+        flags.append("html_image_exfil_defanged")
 
     lower = text.lower()
     if any(scheme in lower for scheme in _DANGEROUS_SCHEMES):

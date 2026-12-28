@@ -9,6 +9,7 @@ import {
   type ReviewingGateRequest,
   type RunBudgetState,
   type SafetyTelemetryEvent,
+  type ServerControlFrame,
   type SessionMode,
 } from "@cloud-skydive/shared";
 import { DesktopViewport } from "@/components/DesktopViewport";
@@ -35,14 +36,27 @@ const INSTANT_WORDS = new Set([
   "again",
 ]);
 
+interface SessionStartResponse {
+  sessionId?: string;
+  sandbox?: {
+    sandboxId?: string;
+    region?: string;
+    state?: string;
+    novncUrl?: string | null;
+  };
+}
+
 export default function CloudSkydivePage() {
   const [mode, setMode] = useState<SessionMode>("gemini_live_1");
   const [sandboxPaused, setSandboxPaused] = useState(false);
-  const [sessionId] = useState(() => "demo-sg-001");
-  const [novncUrl] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sandboxId, setSandboxId] = useState<string>("initializing...");
+  const [sandboxRegion, setSandboxRegion] = useState<string>("ap-southeast-1");
+  const [novncUrl, setNovncUrl] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
   const [activeLayerLabel, setActiveLayerLabel] = useState("Layer 1 · Direct CDP");
   const [lastCommandNote, setLastCommandNote] = useState(
-    "Ready · transparent Canvas HUD mounted above 1280×800 viewport"
+    "Connecting to Cloud Skydive Singapore orchestrator..."
   );
   const [shapes, setShapes] = useState<HudShape[]>([
     {
@@ -77,9 +91,9 @@ export default function CloudSkydivePage() {
     },
   ]);
   const [budget, setBudget] = useState<RunBudgetState>({
-    stepsUsed: 1,
+    stepsUsed: 0,
     maxSteps: 25,
-    estimatedSpendUsd: 0.008,
+    estimatedSpendUsd: 0.0,
     maxSpendUsd: 2.0,
     contextTokens: 14200,
     compactionCeiling: 180000,
@@ -88,8 +102,14 @@ export default function CloudSkydivePage() {
   });
 
   const lastEscRef = useRef<number>(0);
+  const sessionIdRef = useRef<string | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   const voice = useWebRtcSession(mode);
-  useSessionLifecycle(sessionId, true);
+  useSessionLifecycle(sessionId, Boolean(sessionId));
+
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
 
   const pushSafetyEvent = useCallback((event: Omit<SafetyTelemetryEvent, "id" | "timestampMs">) => {
     setSafetyEvents((prev) => [
@@ -98,9 +118,231 @@ export default function CloudSkydivePage() {
     ]);
   }, []);
 
+  // Start/resume real backend session on mount and mode change
+  const startOrResumeSession = useCallback(
+    async (targetMode: SessionMode, existingSessionId?: string | null, signal?: AbortSignal) => {
+      try {
+        const res = await fetch("/api/session/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: targetMode,
+            ...(existingSessionId ? { sessionId: existingSessionId } : {}),
+          }),
+          cache: "no-store",
+          signal,
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as SessionStartResponse;
+        if (data.sessionId) {
+          setSessionId(data.sessionId);
+          sessionIdRef.current = data.sessionId;
+        }
+        if (data.sandbox?.sandboxId) {
+          setSandboxId(data.sandbox.sandboxId);
+        }
+        if (data.sandbox?.region) {
+          setSandboxRegion(data.sandbox.region);
+        }
+        setNovncUrl(data.sandbox?.novncUrl ?? null);
+        setSandboxPaused(data.sandbox?.state === "paused");
+        setLastCommandNote(
+          data.sandbox?.novncUrl
+            ? `Live E2B desktop connected (${data.sandbox.sandboxId})`
+            : `Session ready (${data.sandbox?.sandboxId ?? data.sessionId ?? "demo"}) · ${targetMode}`
+        );
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setSandboxId("offline-demo");
+        setLastCommandNote("Backend unreachable — running in local Demo Mode");
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void startOrResumeSession(mode, sessionIdRef.current, controller.signal);
+    return () => controller.abort();
+  }, [mode, startOrResumeSession]);
+
+  // Connect live WebSocket with 30s ping heartbeat
+  useEffect(() => {
+    const wsUrl = process.env.NEXT_PUBLIC_ORCHESTRATOR_WS_URL;
+    if (!wsUrl) {
+      setWsConnected(false);
+      return;
+    }
+
+    let closedByUnmount = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    const connect = () => {
+      if (closedByUnmount) return;
+      try {
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+
+        ws.onopen = () => {
+          setWsConnected(true);
+          ws.send(
+            JSON.stringify({
+              type: "ping",
+              ts: Date.now(),
+              sessionId: sessionIdRef.current,
+            })
+          );
+          if (pingTimer) clearInterval(pingTimer);
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: "ping",
+                  ts: Date.now(),
+                  sessionId: sessionIdRef.current,
+                })
+              );
+            }
+          }, 30_000);
+        };
+
+        ws.onmessage = (evt) => {
+          let frame: ServerControlFrame & { abortedGates?: number };
+          try {
+            frame = JSON.parse(String(evt.data)) as ServerControlFrame & { abortedGates?: number };
+          } catch {
+            return;
+          }
+
+          if (frame.type === "pong") {
+            return;
+          }
+          if (frame.type === "status") {
+            setSandboxPaused(frame.sandboxState === "paused");
+            setActiveLayerLabel(
+              frame.activeLayer === "layer1_cdp"
+                ? "Layer 1 · Direct CDP"
+                : frame.activeLayer === "layer2_atspi"
+                  ? "Layer 2 · AT-SPI2"
+                  : frame.activeLayer === "layer3_vision"
+                    ? "Layer 3 · Vision"
+                    : "Instant Grammar (~1 ms)"
+            );
+            setLastCommandNote(frame.message);
+            return;
+          }
+          if (frame.type === "hud_event") {
+            const hud = { ...frame.event, createdAt: Date.now() };
+            if (hud.type === "clear") {
+              setShapes([]);
+            } else {
+              setShapes((prev) => [...prev.slice(-4), hud]);
+              if (hud.type === "note") {
+                setLastCommandNote(hud.text);
+              } else if ("label" in hud && hud.label) {
+                setLastCommandNote(hud.label);
+              }
+            }
+            return;
+          }
+          if (frame.type === "reviewing_gate") {
+            const req = frame.request;
+            if (req.status === "REVIEWING") {
+              setActiveLayerLabel("Tier 3 · Reviewing Gate");
+              setPendingGate(req);
+              pushSafetyEvent({
+                tier: "tier3",
+                verdict: "reviewing",
+                latencyMs: 1.0,
+                summary: `Locked irreversible action into REVIEWING Gate: "${req.summary}".`,
+              });
+            } else {
+              setPendingGate(null);
+              setLastCommandNote(`Gate ${req.gateId} ${req.status}`);
+              pushSafetyEvent({
+                tier: "tier3",
+                verdict: req.status === "APPROVED" ? "allow" : "block",
+                latencyMs: 0.4,
+                summary: `Gate ${req.gateId} resolved as ${req.status}.`,
+              });
+            }
+            return;
+          }
+          if (frame.type === "safety_event") {
+            setSafetyEvents((prev) => [frame.event, ...prev.slice(0, 19)]);
+            return;
+          }
+          if (frame.type === "budget_update") {
+            setBudget(frame.budget);
+            return;
+          }
+          if (frame.type === "abort_ack") {
+            setPendingGate(null);
+            setShapes([
+              {
+                id: `abort_${Date.now()}`,
+                type: "note",
+                x: 640,
+                y: 120,
+                text: `ABORT ACK (${frame.latencyMs.toFixed(2)} ms) · ${frame.reason}`,
+                color: "#ef4444",
+                ttl_ms: 4500,
+                createdAt: Date.now(),
+              },
+            ]);
+            setLastCommandNote(`ABORT acknowledged in ${frame.latencyMs.toFixed(2)} ms (${frame.reason})`);
+            pushSafetyEvent({
+              tier: "tier3",
+              verdict: "abort",
+              latencyMs: frame.latencyMs,
+              summary: `Orchestrator ABORT ACK (${frame.reason}). Aborted gates: ${frame.abortedGates ?? 0}.`,
+            });
+          }
+        };
+
+        ws.onerror = () => {
+          setWsConnected(false);
+        };
+
+        ws.onclose = () => {
+          setWsConnected(false);
+          wsRef.current = null;
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (!closedByUnmount) {
+            reconnectTimer = setTimeout(connect, 5000);
+          }
+        };
+      } catch {
+        setWsConnected(false);
+        if (!closedByUnmount) {
+          reconnectTimer = setTimeout(connect, 5000);
+        }
+      }
+    };
+
+    connect();
+    return () => {
+      closedByUnmount = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      wsRef.current?.close();
+      wsRef.current = null;
+    };
+  }, [pushSafetyEvent]);
+
   const handleAbort = useCallback(
-    (source = "stop_button") => {
+    (source: "double_esc" | "stop_button" | "voice_barge_in" = "stop_button") => {
       voice.stopVideoTrackHard();
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "abort", reason: source }));
+        return;
+      }
+
       setPendingGate(null);
       setShapes([
         {
@@ -160,6 +402,21 @@ export default function CloudSkydivePage() {
         return;
       }
 
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: INSTANT_WORDS.has(lower) ? "instant_command" : "task",
+            text: sanitized,
+            mode,
+            sessionId: sessionIdRef.current,
+          })
+        );
+        setLastCommandNote(`Sent to SG orchestrator: "${sanitized}"`);
+        return;
+      }
+
+      // Fallback local demo simulation when backend WS is disconnected
       if (INSTANT_WORDS.has(lower)) {
         setActiveLayerLabel("Instant Grammar (~1 ms)");
         setLastCommandNote(`Instant fast-path dispatched: "${sanitized}" (0 LLM tokens)`);
@@ -261,6 +518,20 @@ export default function CloudSkydivePage() {
 
   const handleResolveGate = useCallback(
     (gateId: string, approved: boolean) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: "approval_response",
+            gateId,
+            approved,
+            physicalClick: true,
+          })
+        );
+        setPendingGate(null);
+        return;
+      }
+
       setPendingGate(null);
       setLastCommandNote(
         approved
@@ -279,6 +550,28 @@ export default function CloudSkydivePage() {
     [pushSafetyEvent]
   );
 
+  const handleTogglePause = useCallback(async () => {
+    if (sandboxPaused) {
+      await startOrResumeSession(mode, sessionIdRef.current);
+      setSandboxPaused(false);
+      return;
+    }
+
+    const activeId = sessionIdRef.current;
+    try {
+      await fetch("/api/session/pause", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: activeId }),
+        cache: "no-store",
+      });
+    } catch {
+      // Keep UI responsive even in offline demo mode
+    }
+    setSandboxPaused(true);
+    setLastCommandNote(`MicroVM paused ($0/hr compute) · ${activeId ?? "demo"}`);
+  }, [mode, sandboxPaused, startOrResumeSession]);
+
   return (
     <main className="mx-auto flex min-h-screen max-w-[1440px] flex-col gap-4 px-4 py-4 md:px-6">
       {/* Header */}
@@ -296,13 +589,19 @@ export default function CloudSkydivePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-emerald-300">
+          <span
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 ${
+              wsConnected
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+            }`}
+          >
             <Radio className="h-3 w-3" />
-            {sandboxPaused ? "MicroVM Paused ($0/hr)" : "Split-Brain Ready"}
+            {wsConnected ? "Live Orchestrator Connected" : "Demo Mode (No Backend WS)"}
           </span>
           <span className="flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-cyan-300">
             <Shield className="h-3 w-3" />
-            Tier 0–3 Armed
+            {sandboxPaused ? "Paused ($0/hr)" : "Tier 0–3 Armed"}
           </span>
         </div>
       </header>
@@ -312,8 +611,8 @@ export default function CloudSkydivePage() {
         <section className="flex flex-col gap-3">
           <DesktopViewport
             novncUrl={novncUrl}
-            sandboxId="e2b-sg-demo-001"
-            region="ap-southeast-1"
+            sandboxId={sandboxId}
+            region={sandboxRegion}
             shapes={shapes}
             pendingGate={pendingGate}
             onResolveGate={handleResolveGate}
@@ -327,7 +626,7 @@ export default function CloudSkydivePage() {
             sandboxPaused={sandboxPaused}
             onToggleMic={voice.toggleMic}
             onToggleVideo={voice.toggleVideoShare}
-            onTogglePause={() => setSandboxPaused((p) => !p)}
+            onTogglePause={() => void handleTogglePause()}
             onAbort={() => handleAbort("stop_button")}
           />
           <CommandPalette onDispatch={handleDispatch} />

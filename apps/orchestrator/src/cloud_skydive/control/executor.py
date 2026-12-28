@@ -1,0 +1,285 @@
+"""Live AI action planner & E2B sandbox Unix-socket executor.
+
+Plans structured JSON desktop/browser actions within 1280x800 using either
+Google Gemini (GOOGLE_API_KEY) or OpenAI (OPENAI_API_KEY), enforces Tier 0
+domain allowlist containment on every `navigate` URL, and dispatches
+approved actions strictly to `/tmp/skydive-daemon.sock` inside the live
+E2B microVM. Falls back cleanly to zero-cost demo mode when keys are unset.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import httpx
+
+from cloud_skydive.config import Settings
+from cloud_skydive.safety.tier0_sanitizer import is_domain_allowed
+
+ActionKind = Literal["navigate", "click", "type", "key", "scroll", "noop"]
+VALID_ACTIONS: frozenset[str] = frozenset({"navigate", "click", "type", "key", "scroll", "noop"})
+_CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+_PLANNER_SYSTEM_PROMPT = (
+    "You are Cloud Skydive's action planner for a 1280x800 Linux desktop. "
+    "Return ONLY one compact JSON object with keys: "
+    '{"action": "navigate|click|type|key|scroll|noop", '
+    '"url": string|null, "x": int|null, "y": int|null, '
+    '"text": string|null, "key": string|null, "direction": "up|down"|null, '
+    '"reason": string}. No markdown, no extra commentary.'
+)
+
+
+@dataclass(frozen=True)
+class PlannedAction:
+    action: ActionKind
+    url: str | None = None
+    x: int | None = None
+    y: int | None = None
+    text: str | None = None
+    key: str | None = None
+    direction: str | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    planned: PlannedAction
+    provider: str
+    mode: Literal["live", "demo", "blocked"]
+    executed: bool
+    blocked: bool = False
+    block_reason: str | None = None
+    daemon_response: dict[str, Any] = field(default_factory=dict)
+
+
+def _clamp(val: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        num = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _parse_action_json(raw_text: str, width: int, height: int) -> PlannedAction:
+    cleaned = _CODE_FENCE_RE.sub("", raw_text.strip()).strip()
+    data: dict[str, Any] = json.loads(cleaned)
+    raw_action = str(data.get("action", "noop")).lower().strip()
+    action: ActionKind = raw_action if raw_action in VALID_ACTIONS else "noop"  # type: ignore[assignment]
+
+    x = _clamp(data.get("x"), 0, width, width // 2) if data.get("x") is not None else None
+    y = _clamp(data.get("y"), 0, height, height // 2) if data.get("y") is not None else None
+    url = str(data["url"]).strip() if data.get("url") else None
+    text = str(data["text"])[:2000] if data.get("text") is not None else None
+    key = str(data["key"]).strip() if data.get("key") else None
+    direction = str(data.get("direction")).lower().strip() if data.get("direction") else None
+    if direction not in (None, "up", "down"):
+        direction = "down"
+    reason = str(data.get("reason", ""))[:240]
+
+    return PlannedAction(
+        action=action,
+        url=url,
+        x=x,
+        y=y,
+        text=text,
+        key=key,
+        direction=direction,
+        reason=reason,
+    )
+
+
+def _to_daemon_payload(planned: PlannedAction, width: int, height: int) -> dict[str, Any] | None:
+    if planned.action == "navigate" and planned.url:
+        return {"op": "open_url", "url": planned.url}
+    if planned.action == "click":
+        return {
+            "op": "click",
+            "x": _clamp(planned.x, 0, width, width // 2),
+            "y": _clamp(planned.y, 0, height, height // 2),
+            "button": 1,
+        }
+    if planned.action == "type" and planned.text is not None:
+        return {"op": "type_text", "text": planned.text}
+    if planned.action == "key" and planned.key:
+        return {"op": "press_key", "key": planned.key}
+    if planned.action == "scroll":
+        return {"op": "press_key", "key": "Page_Up" if planned.direction == "up" else "Page_Down"}
+    return None
+
+
+class LiveTaskExecutor:
+    """Plans actions via Gemini/OpenAI and executes safely on E2B's Unix-socket daemon."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    async def _plan_with_gemini(self, goal: str, active_layer: str) -> PlannedAction:
+        model = self.settings.gemini_fallback_model or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                url,
+                params={"key": self.settings.google_api_key},
+                json={
+                    "systemInstruction": {"parts": [{"text": _PLANNER_SYSTEM_PROMPT}]},
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "text": (
+                                        f"Active control layer: {active_layer}. "
+                                        f"Screen: {self.settings.sandbox_width}x{self.settings.sandbox_height}. "
+                                        f"Goal: {goal}"
+                                    )
+                                }
+                            ],
+                        }
+                    ],
+                    "generationConfig": {
+                        "temperature": 0.1,
+                        "responseMimeType": "application/json",
+                    },
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            return _parse_action_json(text, self.settings.sandbox_width, self.settings.sandbox_height)
+
+    async def _plan_with_openai(self, goal: str, active_layer: str) -> PlannedAction:
+        model = self.settings.openai_router_model or "gpt-6-luna"
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {self.settings.openai_api_key}"},
+                json={
+                    "model": model,
+                    "temperature": 0.1,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": _PLANNER_SYSTEM_PROMPT},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Active control layer: {active_layer}. "
+                                f"Screen: {self.settings.sandbox_width}x{self.settings.sandbox_height}. "
+                                f"Goal: {goal}"
+                            ),
+                        },
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            text = data["choices"][0]["message"]["content"]
+            return _parse_action_json(text, self.settings.sandbox_width, self.settings.sandbox_height)
+
+    def _dispatch_to_e2b_daemon(self, sandbox_id: str, daemon_payload: dict[str, Any]) -> dict[str, Any]:
+        from e2b_desktop import Sandbox  # type: ignore[import-not-found]
+
+        encoded = base64.b64encode(json.dumps(daemon_payload).encode("utf-8")).decode("ascii")
+        # Safe base64-decoded payload avoids any shell injection across command boundaries
+        cmd = (
+            "python3 -c \"import base64,json,socket; "
+            "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); "
+            "s.settimeout(6.0); s.connect('/tmp/skydive-daemon.sock'); "
+            f"s.sendall(base64.b64decode('{encoded}')); "
+            "print(s.recv(65536).decode('utf-8'))\""
+        )
+        desktop = Sandbox.connect(sandbox_id)
+        result = desktop.commands.run(cmd, timeout=10)
+        stdout = (getattr(result, "stdout", "") or "").strip()
+        if not stdout:
+            return {"ok": False, "error": "empty_daemon_response"}
+        return json.loads(stdout)
+
+    async def plan_and_execute(
+        self,
+        *,
+        goal: str,
+        sandbox_id: str | None = None,
+        active_layer: str = "layer1_cdp",
+        preferred_model: str = "",
+    ) -> ExecutionResult:
+        # 1. Plan structured action via Gemini or OpenAI (demo fallback when unset/unavailable)
+        provider = "demo_fallback"
+        planned: PlannedAction
+        try:
+            if self.settings.google_api_key:
+                provider = f"gemini:{self.settings.gemini_fallback_model}"
+                planned = await self._plan_with_gemini(goal, active_layer)
+            elif self.settings.openai_api_key:
+                provider = f"openai:{self.settings.openai_router_model}"
+                planned = await self._plan_with_openai(goal, active_layer)
+            else:
+                planned = PlannedAction(
+                    action="noop",
+                    x=self.settings.sandbox_width // 2,
+                    y=310,
+                    reason=f"Demo mode (no AI key set) · target {preferred_model or active_layer}",
+                )
+        except Exception as exc:
+            provider = "planner_fallback"
+            planned = PlannedAction(
+                action="noop",
+                x=self.settings.sandbox_width // 2,
+                y=310,
+                reason=f"Planner unavailable ({type(exc).__name__}); staying in safe no-op.",
+            )
+
+        # 2. Enforce Tier 0 domain allowlist on any planned navigate URL
+        if planned.action == "navigate" and planned.url:
+            allowed, reason = is_domain_allowed(
+                planned.url,
+                self.settings.allowed_domains,
+                allow_localhost=False,
+            )
+            if not allowed:
+                return ExecutionResult(
+                    planned=planned,
+                    provider=provider,
+                    mode="blocked",
+                    executed=False,
+                    blocked=True,
+                    block_reason=f"Blocked disallowed navigation '{planned.url}' ({reason})",
+                )
+
+        # 3. Dispatch to live E2B sandbox Unix socket when configured with a live microVM
+        is_live_sandbox = bool(
+            self.settings.e2b_api_key and sandbox_id and not sandbox_id.startswith("demo-")
+        )
+        daemon_payload = _to_daemon_payload(
+            planned, self.settings.sandbox_width, self.settings.sandbox_height
+        )
+        if not is_live_sandbox or daemon_payload is None:
+            return ExecutionResult(
+                planned=planned,
+                provider=provider,
+                mode="demo" if not is_live_sandbox else "live",
+                executed=False,
+                daemon_response={"skipped": "demo_mode" if not is_live_sandbox else "noop_action"},
+            )
+
+        try:
+            resp = self._dispatch_to_e2b_daemon(sandbox_id, daemon_payload)  # type: ignore[arg-type]
+            return ExecutionResult(
+                planned=planned,
+                provider=provider,
+                mode="live",
+                executed=bool(resp.get("ok", False)),
+                daemon_response=resp,
+            )
+        except Exception as exc:
+            return ExecutionResult(
+                planned=planned,
+                provider=provider,
+                mode="live",
+                executed=False,
+                daemon_response={"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+            )

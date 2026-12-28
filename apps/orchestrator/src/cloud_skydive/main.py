@@ -11,16 +11,20 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import secrets
 import time
 import uuid
-from typing import Any
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from cloud_skydive.config import get_settings
+from cloud_skydive.control.executor import LiveTaskExecutor
 from cloud_skydive.instant_grammar import parse_instant_command
 from cloud_skydive.router.circuit_breaker import RunCircuitBreaker
 from cloud_skydive.safety.tier0_sanitizer import sanitize_untrusted_text
@@ -33,6 +37,7 @@ from cloud_skydive.voice.delegation import build_delegation_plan
 settings = get_settings()
 sandbox_manager = E2BSandboxManager(settings)
 token_minter = EphemeralTokenMinter(settings)
+task_executor = LiveTaskExecutor(settings)
 classifier = PromptInjectionClassifier(
     lakera_api_key=settings.lakera_guard_api_key,
     prompt_guard_endpoint=settings.prompt_guard_endpoint,
@@ -46,10 +51,31 @@ circuit_breaker = RunCircuitBreaker(
     compaction_ceiling=settings.context_compaction_ceiling,
 )
 
+
+async def _orphan_sweeper_loop() -> None:
+    """Periodically pause any E2B microVM lacking a recent browser heartbeat."""
+    interval = max(1, settings.e2b_orphan_sweep_interval_seconds)
+    while True:
+        await asyncio.sleep(interval)
+        sandbox_manager.sweep_orphans(max_idle_seconds=settings.e2b_orphan_sweep_interval_seconds)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    sweeper = asyncio.create_task(_orphan_sweeper_loop())
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await sweeper
+
+
 app = FastAPI(
     title="Cloud Skydive Orchestrator",
     version="0.1.0",
     description="Singapore split-brain orchestrator (Hyderabad ~47ms RTT, ~2ms E2B hop).",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -63,7 +89,7 @@ app.add_middleware(
 
 class SessionStartRequest(BaseModel):
     session_id: str | None = None
-    mode: str = "gpt_live_1_2_audio"
+    mode: str = "gemini_live_1"
 
 
 class SessionPauseRequest(BaseModel):
@@ -168,6 +194,12 @@ async def gate_resolve(payload: GateResolveRequest) -> dict[str, object]:
 async def control_socket(ws: WebSocket) -> None:
     await ws.accept()
     active_nonces: dict[str, str] = {}
+    # Fresh per-WebSocket-session breaker so one tripped session never locks out future sessions
+    session_breaker = RunCircuitBreaker(
+        max_steps=circuit_breaker.max_steps,
+        max_spend_usd=circuit_breaker.max_spend_usd,
+        compaction_ceiling=circuit_breaker.compaction_ceiling,
+    )
     await ws.send_json(
         {
             "type": "status",
@@ -183,6 +215,9 @@ async def control_socket(ws: WebSocket) -> None:
             msg_type = msg.get("type")
 
             if msg_type == "ping":
+                ping_sid = msg.get("sessionId")
+                if isinstance(ping_sid, str) and ping_sid:
+                    sandbox_manager.heartbeat(ping_sid)
                 await ws.send_json({"type": "pong", "ts": msg.get("ts", int(time.time() * 1000))})
                 continue
 
@@ -233,7 +268,11 @@ async def control_socket(ws: WebSocket) -> None:
 
             if msg_type in ("task", "instant_command"):
                 raw_text = str(msg.get("text", ""))
-                mode = str(msg.get("mode", "gpt_live_1_2_audio"))
+                mode = str(msg.get("mode", "gemini_live_1"))
+                session_id = msg.get("sessionId")
+                if isinstance(session_id, str) and session_id:
+                    sandbox_manager.heartbeat(session_id)
+
                 t0_res = sanitize_untrusted_text(raw_text)
                 if t0_res.flags:
                     await ws.send_json(
@@ -274,7 +313,7 @@ async def control_socket(ws: WebSocket) -> None:
                     lean_mode=(mode == "ptt_lean"),
                     classifier=classifier,
                 )
-                budget = circuit_breaker.record_step(
+                budget = session_breaker.record_step(
                     spend_delta_usd=0.008 if mode == "ptt_lean" else 0.025,
                     context_tokens=14200,
                     retained_screenshots=1 if plan.layer == "layer3_vision" else 0,
@@ -307,17 +346,49 @@ async def control_socket(ws: WebSocket) -> None:
                     active_nonces[req.gate_id] = nonce
                     await ws.send_json({"type": "reviewing_gate", "request": req.to_public_dict()})
                 else:
+                    sandbox_info = (
+                        sandbox_manager._sessions.get(session_id)
+                        if isinstance(session_id, str) and session_id
+                        else None
+                    )
+                    exec_res = await task_executor.plan_and_execute(
+                        goal=plan.sanitized_goal,
+                        sandbox_id=sandbox_info.sandbox_id if sandbox_info else None,
+                        active_layer=plan.layer,
+                        preferred_model=plan.model,
+                    )
+                    if exec_res.blocked:
+                        await ws.send_json(
+                            {
+                                "type": "safety_event",
+                                "event": {
+                                    "id": f"evt_{secrets.token_hex(4)}",
+                                    "tier": "tier0",
+                                    "verdict": "block",
+                                    "latencyMs": 0.2,
+                                    "summary": exec_res.block_reason or "Blocked disallowed planned action.",
+                                    "timestampMs": int(time.time() * 1000),
+                                },
+                            }
+                        )
+                        continue
+
+                    status_tag = (
+                        f"Executed ({exec_res.planned.action})"
+                        if exec_res.executed
+                        else plan.hud_label
+                    )
                     await ws.send_json(
                         {
                             "type": "hud_event",
                             "event": {
                                 "id": f"hud_{secrets.token_hex(4)}",
                                 "type": "circle",
-                                "x": 640,
-                                "y": 310,
+                                "x": exec_res.planned.x if exec_res.planned.x is not None else 640,
+                                "y": exec_res.planned.y if exec_res.planned.y is not None else 310,
                                 "r": 36,
-                                "label": plan.hud_label,
-                                "color": "#22d3ee",
+                                "label": status_tag,
+                                "color": "#10b981" if exec_res.executed else "#22d3ee",
                                 "ttl_ms": 7000,
                             },
                         }

@@ -1,0 +1,33 @@
+# Render Free Tier Singapore configuration for Cloud Skydive orchestrator.
+# Strict $0/mo: plan is locked to `free`. Add secrets privately in Render's Environment tab.
+services:
+  - type: web
+    name: cloud-skydive-orchestrator
+    runtime: docker
+    region: singapore
+    plan: free
+    rootDir: apps/orchestrator
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: CLOUD_SKYDIVE_REGION
+        value: ap-southeast-1
+      - key: E2B_TEMPLATE
+        value: personal-skydive-2vcpu-4gb
+      - key: GEMINI_LIVE_MODEL
+        value: gemini-live-1
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-4-hydrogen
+      - key: MAX_STEPS_PER_RUN
+        value: "25"
+      - key: MAX_ESTIMATED_SPEND_USD_PER_RUN
+        value: "2.00"
+      - key: CONTEXT_COMPACTION_TOKEN_CEILING
+        value: "180000"
+      - key: ORCHESTRATOR_CORS_ORIGINS
+        value: https://cloud-skydive.vercel.app,http://localhost:3000
+      - key: E2B_API_KEY
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false

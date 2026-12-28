@@ -9,6 +9,7 @@ from .layer3_vision import (
     execute_vision_batch_sequential,
 )
 from .verifier import VerificationOutcome, VerificationFunnel
+from .executor import ExecutionResult, LiveTaskExecutor, PlannedAction
 
 __all__ = [
     "PrunedAxNode",
@@ -22,4 +23,7 @@ __all__ = [
     "execute_vision_batch_sequential",
     "VerificationOutcome",
     "VerificationFunnel",
+    "ExecutionResult",
+    "LiveTaskExecutor",
+    "PlannedAction",
 ]
