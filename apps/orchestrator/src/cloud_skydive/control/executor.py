@@ -210,6 +210,20 @@ class LiveTaskExecutor:
             raise ValueError("E2B returned an empty screenshot")
         return image
 
+    def execute_shortcut(self, sandbox_id: str, shortcut: str) -> bool:
+        """Dispatch a deterministic browser shortcut to the active E2B desktop."""
+        if shortcut not in {
+            "Page_Down", "Page_Up", "Ctrl+Tab", "Ctrl+Shift+Tab", "Alt+Left",
+            "Alt+Right", "Ctrl+plus", "Ctrl+minus", "Ctrl+r",
+        }:
+            return False
+        if not self.settings.e2b_api_key or sandbox_id.startswith("demo-"):
+            return False
+        try:
+            return bool(self._dispatch_to_e2b_daemon(sandbox_id, {"op": "press_key", "key": shortcut}).get("ok"))
+        except Exception:
+            return False
+
     async def plan_and_execute(
         self,
         *,

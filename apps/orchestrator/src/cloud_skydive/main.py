@@ -312,6 +312,21 @@ async def control_socket(ws: WebSocket) -> None:
 
                 instant = parse_instant_command(t0_res.sanitized_text)
                 if instant.matched:
+                    if instant.command == "stop":
+                        aborted_count = reviewing_gate.abort_all()
+                        await ws.send_json({"type": "abort_ack", "latencyMs": 0, "reason": "stop_command", "abortedGates": aborted_count})
+                        continue
+                    if instant.command == "pause":
+                        paused = sandbox_manager.pause(session_id) if isinstance(session_id, str) else None
+                        await ws.send_json({"type": "status", "sandboxState": "paused" if paused else "demo", "activeLayer": "layer1_cdp", "message": "Desktop paused" if paused else "No active desktop to pause", "rttMs": 0})
+                        continue
+                    sandbox_info = sandbox_manager._sessions.get(session_id) if isinstance(session_id, str) else None
+                    executed = bool(
+                        sandbox_info
+                        and sandbox_info.state == "running"
+                        and instant.desktop_shortcut
+                        and task_executor.execute_shortcut(sandbox_info.sandbox_id, instant.desktop_shortcut)
+                    )
                     await ws.send_json(
                         {
                             "type": "hud_event",
@@ -320,8 +335,8 @@ async def control_socket(ws: WebSocket) -> None:
                                 "type": "note",
                                 "x": 40,
                                 "y": 40,
-                                "text": f"Fast-Path: {instant.command} ({instant.decision_latency_ms:.2f} ms)",
-                                "color": "#22d3ee",
+                                "text": f"Executed {instant.command}" if executed else f"Could not execute {instant.command}",
+                                "color": "#22d3ee" if executed else "#ef4444",
                                 "ttl_ms": 3500,
                             },
                         }

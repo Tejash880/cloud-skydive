@@ -57,12 +57,12 @@ class EphemeralTokenMinter:
         if mode == "ptt_lean":
             return EphemeralSessionToken(
                 provider="ptt_local",
-                model="gpt-transcribe",
+                model="text-control",
                 token=None,
                 interaction_id=None,
                 standby_idle_seconds=0,
                 video_enabled=False,
-                demo_mode=not bool(self.settings.openai_api_key),
+                demo_mode=not bool(self.settings.e2b_api_key),
             )
 
         if mode == "gemini_live_1":
@@ -73,7 +73,7 @@ class EphemeralTokenMinter:
                     token=None,
                     interaction_id=None,
                     standby_idle_seconds=30,
-                    video_enabled=True,
+                    video_enabled=False,
                     demo_mode=True,
                     warning="GOOGLE_API_KEY unset — demo token mode.",
                 )
@@ -100,7 +100,7 @@ class EphemeralTokenMinter:
                     token=auth_token,
                     interaction_id=interaction_id,
                     standby_idle_seconds=30,
-                    video_enabled=True,
+                    video_enabled=False,
                     demo_mode=False,
                 )
 

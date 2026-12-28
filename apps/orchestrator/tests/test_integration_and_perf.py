@@ -113,7 +113,7 @@ def test_websocket_end_to_end_control_safety_gate_and_abort() -> None:
         t0_evt = ws.receive_json()
         assert t0_evt["type"] == "safety_event" and t0_evt["event"]["tier"] == "tier0"
         hud_inst = ws.receive_json()
-        assert hud_inst["type"] == "hud_event" and "Fast-Path: scroll_down" in hud_inst["event"]["text"]
+        assert hud_inst["type"] == "hud_event" and hud_inst["event"]["text"] == "Could not execute scroll_down"
 
         # Safe normal task -> budget_update + hud_event
         ws.send_json({"type": "task", "text": "open github repository issues", "mode": "ptt_lean"})

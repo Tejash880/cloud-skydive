@@ -188,6 +188,16 @@ async def test_live_task_executor_demo_fallback_when_no_keys() -> None:
     assert res.planned.action == "noop"
 
 
+def test_instant_shortcut_dispatches_only_for_live_sandbox() -> None:
+    executor = LiveTaskExecutor(Settings(e2b_api_key="fake"))
+    with patch.object(executor, "_dispatch_to_e2b_daemon", return_value={"ok": True}) as dispatch:
+        assert executor.execute_shortcut("sbx_live", "Ctrl+Tab") is True
+        dispatch.assert_called_once_with("sbx_live", {"op": "press_key", "key": "Ctrl+Tab"})
+        assert executor.execute_shortcut("sbx_live", "ABORT") is False
+        assert executor.execute_shortcut("demo-123", "Ctrl+Tab") is False
+        dispatch.assert_called_once()
+
+
 def test_websocket_emits_tier0_block_on_disallowed_planned_navigation() -> None:
     _reset_main_state(max_steps=25)
     blocked_res = ExecutionResult(
