@@ -5,6 +5,10 @@ Personal browser-based cloud desktop prototype. The frontend runs on Vercel Hobb
 **Live page:** https://cloud-skydive.vercel.app  
 **Activation runbook:** [docs/ZERO_COST_ACTIVATION.md](docs/ZERO_COST_ACTIVATION.md)
 
+## My Computer on Windows
+
+To control one local window, open the [Windows companion](apps/windows/README.md). This mode uses the verified Gemini free project and does not start E2B. Choose one app, review proposed clicks and typing, and press Esc to stop. The [connection check](https://cloud-skydive.vercel.app/my-computer) uses synthetic data.
+
 ## Current capabilities
 
 - An explicit **Start session** action provisions an E2B desktop only after the account and personal-token checks pass.

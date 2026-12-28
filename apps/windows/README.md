@@ -20,4 +20,4 @@ Leave Google AI Studio on Free tier and Render on Free. Quotas and interruptions
 
 ## Other Windows installations
 
-Use 64-bit Python 3.14 with Tcl/Tk. From this folder run `python -m pip install --target lib -r requirements.txt`, then `python "My Computer.pyw"`. Run the offline checks with `python -m unittest -v test_companion`.
+Use 64-bit Python 3.14 with Tcl/Tk. From this folder run `python -m pip install --target lib -r requirements.txt`, then `python "My Computer.pyw"`. Run the offline checks with `python -m unittest -v test_companion test_voice`.
